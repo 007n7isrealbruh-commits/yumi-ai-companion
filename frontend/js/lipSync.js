@@ -19,18 +19,9 @@ export class LipSync {
     this.audioElement = audioElement;
     this.vrmManager = vrmManager;
 
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    this.audioContext = new AudioCtx();
-    this.analyser = this.audioContext.createAnalyser();
-    this.analyser.fftSize = 512;
-    this.analyser.smoothingTimeConstant = 0.55;
-
-    this.sourceNode = this.audioContext.createMediaElementSource(this.audioElement);
-    this.sourceNode.connect(this.analyser);
-    this.analyser.connect(this.audioContext.destination);
-
-    this.frequencyData = new Uint8Array(this.analyser.frequencyBinCount);
+    this.frequencyData = new Uint8Array(64);
     this.isSpeaking = false;
+    this.initialized = false;
 
     // Smoothed viseme values
     this.currentValues = Object.fromEntries(VISEME_SHAPES.map((s) => [s, 0]));
@@ -38,11 +29,41 @@ export class LipSync {
     // Live audio telemetry
     this.currentVolume = 0;
     this.bandLevels = [0, 0, 0, 0];
+
+    // Safely attempt Web Audio initialization (deferred if blocked by browser policy)
+    this._initAudio();
+  }
+
+  _initAudio() {
+    if (this.initialized) return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx || !this.audioElement) return;
+
+      this.audioContext = new AudioCtx();
+      this.analyser = this.audioContext.createAnalyser();
+      this.analyser.fftSize = 512;
+      this.analyser.smoothingTimeConstant = 0.55;
+
+      this.sourceNode = this.audioContext.createMediaElementSource(this.audioElement);
+      this.sourceNode.connect(this.analyser);
+      this.analyser.connect(this.audioContext.destination);
+
+      this.frequencyData = new Uint8Array(this.analyser.frequencyBinCount);
+      this.initialized = true;
+    } catch (err) {
+      console.warn('[LipSync] Web Audio init deferred or not permitted until user gesture:', err);
+    }
   }
 
   async resumeContext() {
-    if (this.audioContext.state === 'suspended') {
-      await this.audioContext.resume();
+    if (!this.initialized) {
+      this._initAudio();
+    }
+    if (this.audioContext && this.audioContext.state === 'suspended') {
+      try {
+        await this.audioContext.resume();
+      } catch (_) {}
     }
   }
 
@@ -68,6 +89,11 @@ export class LipSync {
    * Called every frame from VrmManager._animate(delta) for lockstep sync.
    */
   update(delta) {
+    if (!this.initialized || !this.analyser) {
+      this._resetMouth();
+      return false;
+    }
+
     if (!this.isSpeaking) {
       // Smoothly return mouth to neutral position
       let active = false;

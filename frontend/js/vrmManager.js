@@ -21,7 +21,7 @@ import {
   CompanionState,
   EMOTION_PRESETS,
   GESTURE_EULER_POSES,
-} from './animationManager.js';
+} from './animationManager.js?v=17';
 
 function smoothstep(t) {
   const c = Math.max(0, Math.min(1, t));
@@ -88,6 +88,11 @@ export class VrmManager {
     this.currentVrm = null;
     this.lipSync = null;
 
+    // Avatar Vertical Position Offset (Persistent user calibration for models of differing heights)
+    const savedY = typeof localStorage !== 'undefined' ? localStorage.getItem('yumi_vrm_y_offset') : null;
+    this.avatarOffsetY = savedY !== null ? parseFloat(savedY) || 0 : 0;
+    this.baseModelY = 0;
+
     // Camera Framing State (Default: full body so entire avatar is visible on screen)
     this.currentCameraPreset = 'full';
     const isPortrait = typeof window !== 'undefined' ? window.innerWidth < window.innerHeight : false;
@@ -96,7 +101,9 @@ export class VrmManager {
     this.camStartLook = new THREE.Vector3();
     this.camStartFov = initial.fov;
     this.camTargetPos = initial.position.clone();
+    this.camTargetPos.y -= this.avatarOffsetY;
     this.camTargetLook = initial.target.clone();
+    this.camTargetLook.y -= this.avatarOffsetY;
     this.camTargetFov = initial.fov;
     this.camTransitionProgress = 1.0;
     this.isTransitioningCamera = false;
@@ -149,10 +156,13 @@ export class VrmManager {
       30
     );
     this.camera.position.copy(initial.position);
+    this.camera.position.y -= this.avatarOffsetY;
 
     // OrbitControls: Full 360-degree orbit, smooth damping, responsive zoom
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.target.copy(initial.target);
+    const targetWithOffset = initial.target.clone();
+    targetWithOffset.y -= this.avatarOffsetY;
+    this.controls.target.copy(targetWithOffset);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
     this.controls.minDistance = 0.2;
@@ -259,11 +269,15 @@ export class VrmManager {
     if (!this.isOrbiting && !this.isTransitioningCamera) {
       const isPortrait = width < height;
       const preset = getCameraPresetConfig(this.currentCameraPreset, isPortrait);
+      const targetPos = preset.position.clone();
+      targetPos.y -= this.avatarOffsetY;
+      const targetLook = preset.target.clone();
+      targetLook.y -= this.avatarOffsetY;
       const currentDist = this.camera.position.distanceTo(this.controls.target);
-      const presetDist = preset.position.distanceTo(preset.target);
+      const presetDist = targetPos.distanceTo(targetLook);
       if (Math.abs(currentDist - presetDist) < 0.8) {
-        this.camera.position.copy(preset.position);
-        this.controls.target.copy(preset.target);
+        this.camera.position.copy(targetPos);
+        this.controls.target.copy(targetLook);
         this.camera.fov = preset.fov;
         this.camera.updateProjectionMatrix();
       }
@@ -281,7 +295,9 @@ export class VrmManager {
     this.camStartFov = this.camera.fov;
 
     this.camTargetPos.copy(preset.position);
+    this.camTargetPos.y -= this.avatarOffsetY;
     this.camTargetLook.copy(preset.target);
+    this.camTargetLook.y -= this.avatarOffsetY;
     this.camTargetFov = preset.fov;
 
     this.camTransitionProgress = 0;
@@ -307,6 +323,24 @@ export class VrmManager {
       this.camera.fov = THREE.MathUtils.lerp(this.camStartFov, this.camTargetFov, t);
       this.camera.updateProjectionMatrix();
     }
+  }
+
+  normalizeModel(vrm) {
+    if (!vrm || !vrm.scene) return;
+    const scene = vrm.scene;
+    // Align VRM 0.x models to face forward toward camera (Math.PI)
+    const isVrm0 = vrm.meta?.metaVersion !== '1';
+    scene.rotation.y = isVrm0 ? Math.PI : 0;
+
+    // Center model on X/Z coordinates and ground feet at floor level y=0
+    scene.position.set(0, 0, 0);
+    scene.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(scene);
+    const center = box.getCenter(new THREE.Vector3());
+    this.baseModelY = -box.min.y;
+    scene.position.x = -center.x;
+    scene.position.z = -center.z;
+    scene.position.y = this.baseModelY + this.avatarOffsetY;
   }
 
   async loadVrmFromUrl(url, onProgress = null) {
@@ -345,7 +379,7 @@ export class VrmManager {
               VRMUtils.removeUnnecessaryJoints(gltf.scene);
             } catch (e) { /* ignore */ }
 
-            VRMUtils.rotateVRM0(vrm);
+            this.normalizeModel(vrm);
             this.scene.add(vrm.scene);
             this.currentVrm = vrm;
 
@@ -430,6 +464,35 @@ export class VrmManager {
 
   testGesture(name) {
     this.playGesture(name);
+  }
+
+  setAvatarOffsetY(val) {
+    this.avatarOffsetY = parseFloat(val) || 0;
+    try {
+      localStorage.setItem('yumi_vrm_y_offset', String(this.avatarOffsetY));
+    } catch (e) {}
+
+    // Directly position avatar model in 3D world space (works for both base and custom VRMs)
+    if (this.currentVrm?.scene) {
+      this.currentVrm.scene.position.y = (this.baseModelY || 0) + this.avatarOffsetY;
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
+
+  getAvatarOffsetY() {
+    return this.avatarOffsetY;
+  }
+
+  playPose(poseId, hold = null) {
+    return this.animationManager.playPose(poseId, hold);
+  }
+
+  clearPose(duration = 0.5) {
+    this.animationManager.clearPose(duration);
+  }
+
+  getAvailablePoses() {
+    return this.animationManager.getAvailablePoses();
   }
 
   getAvailableEmotions() {

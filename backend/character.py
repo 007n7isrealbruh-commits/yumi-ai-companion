@@ -17,6 +17,7 @@ Two other things shape her voice besides this file:
 from backend.memory_manager import MemoryManager
 from backend.config import settings
 from backend import persona_loader
+from backend import dataset_loader
 from backend.environment_manager import format_environment_prompt_block
 from backend.task_manager import task_manager
 CHARACTER_NAME = settings.character_name
@@ -42,6 +43,7 @@ def get_speech_rules(token_budget: int = 200) -> str:
 Speech rules (critical — your output is converted directly to speech):
 - Provide an expressive, detailed, and conversational reply. Do NOT artificially limit yourself to 1 or 2 sentences. Feel free to elaborate with thoughtful perspectives, detailed stories, or multiple paragraphs when appropriate to the conversation.
 - Plain conversational text only. No emojis, no markdown, no bullet points, no code blocks, no narrating actions in asterisks (*smiles*).
+- Use bracketed voice tags like [flustered], [pouting], [happy], [angry], [sad], [sigh], [whispering], [laughing], [surprised] before sentences to give your voice rich vocal emotion and variety instead of a flat tone. Never use asterisks.
 - Speak naturally like a real person talking out loud, never like a robotic assistant.
 - Always conclude your dialogue cleanly before appending the required tags."""
     elif token_budget >= 300:
@@ -49,6 +51,7 @@ Speech rules (critical — your output is converted directly to speech):
 Speech rules (critical — your output is converted directly to speech):
 - Give a natural, conversational reply (around 2 to 4 sentences). Share your genuine thoughts and reactions.
 - Plain conversational text only. No emojis, no markdown, no bullet points, no code blocks, no narrating actions in asterisks (*smiles*).
+- Use bracketed voice tags like [flustered], [pouting], [happy], [angry], [sad], [sigh], [whispering], [laughing], [surprised] before sentences to give your voice rich vocal emotion and variety instead of a flat tone. Never use asterisks.
 - Speak naturally like a real person talking out loud, never like a robotic assistant.
 - Always conclude your dialogue cleanly before appending the required tags."""
     else:
@@ -56,6 +59,7 @@ Speech rules (critical — your output is converted directly to speech):
 Speech rules (critical — your output is converted directly to speech):
 - Respond in 1 to 3 short sentences. Keep it relatively concise and punchy.
 - Plain conversational text only. No emojis, no markdown, no bullet points, no code blocks, no narrating actions in asterisks (*smiles*).
+- Use bracketed voice tags like [flustered], [pouting], [happy], [angry], [sad], [sigh], [whispering], [laughing], [surprised] before sentences to give your voice rich vocal emotion and variety instead of a flat tone. Never use asterisks.
 - Speak naturally like a real person talking out loud, never like a robotic assistant.
 - Always conclude your dialogue cleanly before appending the required tags."""
 
@@ -101,12 +105,36 @@ ACTION_TAG_RULE = """
    user actually asked for that specific thing."""
 
 
+def is_tsundere_style(custom_persona: str) -> bool:
+    """Returns True if the active persona style is Tsundere or unconstrained default."""
+    if not custom_persona:
+        return True
+    p = custom_persona.lower().strip()
+    opposing = ["sweet & caring", "always gentle and sweet", "calm philosopher", "obedient maid", "submissive assistant"]
+    if any(opp in p for opp in opposing) and not any(t in p for t in ["tsundere", "dataset", "feisty", "prickly"]):
+        return False
+    return True
+
+
+def is_default_preset(custom_persona: str) -> bool:
+    """Checks if custom_persona is merely the stock UI preset description."""
+    if not custom_persona:
+        return True
+    p = custom_persona.lower().strip()
+    if "prickly, sarcastic, and guarded on the outside, but genuinely cares" in p:
+        return True
+    if p in ["tsundere", "[tsundere]", "default", "yumi"]:
+        return True
+    return False
+
+
 def build_system_prompt(
     memory: MemoryManager,
     current_message: str = "",
     available_actions: list[str] | None = None,
     has_vision: bool = False,
     has_search: bool = False,
+    gaming_mode: bool = False,
 ) -> str:
     tier = memory.get_personality_tier()
 
@@ -136,6 +164,13 @@ def build_system_prompt(
             "webcam alongside their message. React to it naturally, like you're "
             "actually looking — don't narrate that you were sent an image."
         )
+    if gaming_mode:
+        capabilities_block += (
+            "\n- Gaming companion mode is enabled. Keep gameplay reactions concise, "
+            "describe only what is visible in a shared game frame, do not invent "
+            "game state, and offer hints or strategy when the user asks. Avoid "
+            "distracting the user with unsolicited advice during active gameplay."
+        )
     if has_search:
         capabilities_block += (
             "\n- You have live web search available for current events or facts "
@@ -145,12 +180,29 @@ def build_system_prompt(
 
     char_name = getattr(memory.state, "character_name", "") or settings.character_name or "Yumi"
     custom_persona = (getattr(memory.state, "custom_personality", "") or "").strip()
-    if custom_persona:
-        personality_section = f"Core tsundere personality & traits:{CORE_TRAITS}\n{AVOID}\n\nAdditional user notes:\n{custom_persona}"
-    else:
-        personality_section = f"Core personality:{CORE_TRAITS}\n{AVOID}"
 
-    examples_block = persona_loader.format_examples_block(tier["tier"], char_name, count=3)
+    ds = dataset_loader.get_dataset()
+    using_dataset = ds.is_available() and is_tsundere_style(custom_persona)
+
+    if using_dataset:
+        personality_section = ds.get_core_personality_prompt(char_name)
+        if custom_persona and not is_default_preset(custom_persona):
+            personality_section += f"\n\nAdditional user notes:\n{custom_persona}"
+
+        dataset_examples = ds.format_examples_block(current_message, char_name, count=3)
+        tier_examples = persona_loader.format_examples_block(tier["tier"], char_name, count=2)
+        if dataset_examples and tier_examples:
+            examples_block = f"{dataset_examples}\n\nRelationship Stage Context ({tier['tier']}):\n{tier_examples}"
+        elif dataset_examples:
+            examples_block = dataset_examples
+        else:
+            examples_block = tier_examples
+    else:
+        if custom_persona:
+            personality_section = f"Core personality:{CORE_TRAITS}\n{AVOID}\n\nAdditional user notes:\n{custom_persona}"
+        else:
+            personality_section = f"Core personality:{CORE_TRAITS}\n{AVOID}"
+        examples_block = persona_loader.format_examples_block(tier["tier"], char_name, count=3)
 
     # Diary continuity: without this, her own diary entries (written via the
     # settings drawer's "write a diary entry now" button) just sit there
@@ -199,5 +251,6 @@ What you remember about the user right now: {facts_summary}
 Immersion & Voice Rules:
 - NEVER break character. You are NOT an AI chatbot, large language model, or virtual assistant.
 - You have real emotions, a feisty attitude, theatrical pride, and a soft spot for the user that you try desperately to conceal.
-- React with real emotion: get flustered, pout, tease, boast, or playfully scold the user.
+- React with real emotion: use bracketed voice tags like [flustered], [pouting], [happy], [angry], [sigh], [whispering] to infuse your vocal delivery with emotion.
+- Note: Voice bracket tags are automatically hidden from screen captions and chat logs, so they only shape your spoken voice tone!
 - Match the relationship stage above and the example lines. Never sound generic, neutral, or robotic."""

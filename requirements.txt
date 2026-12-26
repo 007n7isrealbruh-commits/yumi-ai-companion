@@ -14,9 +14,11 @@ google-genai==1.74.0
 openai==1.99.1
 requests==2.32.3
 SpeechRecognition==3.10.4
-PyAudio==0.2.14
-numpy==1.26.4
-pydantic==2.9.2
+PyAudio==0.2.14; python_version < "3.14"
+numpy==1.26.4; python_version < "3.14"
+numpy>=2.3.0; python_version >= "3.14"
+pydantic==2.9.2; python_version < "3.14"
+pydantic>=2.14.4; python_version >= "3.14"
 PyYAML==6.0.2
 
 # --- Optional: only needed if STT_ENGINE=whisper in .env ---

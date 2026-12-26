@@ -24,6 +24,32 @@ from backend.timer_manager import timer_manager
 _EMOTION_TAG_PATTERN = re.compile(r"\[\s*emotion\s*:\s*(\w+)\s*\]", re.IGNORECASE)
 _VALID_EMOTIONS = {"neutral", "happy", "angry", "sad", "surprised", "embarrassed"}
 
+VOICE_TO_AVATAR_EMOTION = {
+    "happy": "happy",
+    "excited": "happy",
+    "cheerful": "happy",
+    "laughing": "happy",
+    "giggle": "happy",
+    "angry": "angry",
+    "pouting": "angry",
+    "irritated": "angry",
+    "sad": "sad",
+    "crying": "sad",
+    "gloomy": "sad",
+    "surprised": "surprised",
+    "gasp": "surprised",
+    "shocked": "surprised",
+    "flustered": "embarrassed",
+    "embarrassed": "embarrassed",
+    "blushing": "embarrassed",
+    "nervous": "embarrassed",
+    "teasing": "happy",
+    "proud": "happy",
+    "calm": "neutral",
+    "whispering": "neutral",
+    "sigh": "neutral",
+}
+
 _ACTION_TAG_PATTERN = re.compile(r"\[\s*action\s*:\s*([\w\-]+)\s*\]", re.IGNORECASE)
 _MEMORY_TAG_PATTERN = re.compile(r"\[\s*memory\s*:\s*(.*?)\]", re.IGNORECASE | re.DOTALL)
 _TASK_TAG_PATTERN = re.compile(r"\[\s*task\s*:\s*(.*?)\]", re.IGNORECASE | re.DOTALL)
@@ -92,9 +118,11 @@ def _handle_timer_tag(raw_timer_str: str) -> Optional[dict]:
     return None
 
 
-def _split_tags(raw_text: str) -> tuple[str, str, Optional[str], List[str], Optional[dict], Optional[dict]]:
-    """Strips [emotion], [memory], [action], [task], and [timer] tags out of raw output."""
+def _split_tags(raw_text: str) -> tuple[str, str, str, Optional[str], List[str], Optional[dict], Optional[dict]]:
+    """Strips [emotion], [memory], [action], [task], and [timer] system tags out of raw output,
+    extracts voice tags for speech synthesis, and produces clean caption text."""
     emotion = "neutral"
+    explicit_emotion = False
     action_name = None
     memory_facts: List[str] = []
     task_op = None
@@ -109,6 +137,7 @@ def _split_tags(raw_text: str) -> tuple[str, str, Optional[str], List[str], Opti
         candidate = match.group(1).lower()
         if candidate in _VALID_EMOTIONS:
             emotion = candidate
+            explicit_emotion = True
         raw_text = raw_text[: match.start()] + raw_text[match.end():]
 
     match = _MEMORY_TAG_PATTERN.search(raw_text)
@@ -135,15 +164,32 @@ def _split_tags(raw_text: str) -> tuple[str, str, Optional[str], List[str], Opti
             action_name = candidate
         raw_text = raw_text[: match.start()] + raw_text[match.end():]
 
-    # Clean up any leftover or unclosed partial tags at the end of text
+    # Clean up any leftover or unclosed partial system tags at the end of text
     raw_text = re.sub(r"\[\s*\w+\s*:.*?\]", "", raw_text)
     raw_text = re.sub(r"\[\s*(?:emotion|memory|action|task|timer|alarm).*?$", "", raw_text, flags=re.IGNORECASE)
 
-    clean_text = raw_text.strip()
+    # Detect voice emotion tags (e.g. [flustered], [pouting], [happy], [angry], [sigh], [whispering])
+    voice_tags = [t.lower() for t in re.findall(r"\[\s*([a-zA-Z_-]+)\s*\]", raw_text)]
+    if not explicit_emotion and voice_tags:
+        for tag in voice_tags:
+            if tag in VOICE_TO_AVATAR_EMOTION:
+                emotion = VOICE_TO_AVATAR_EMOTION[tag]
+                break
+
+    # TTS text retains voice emotion tags for Fish Audio synthesis
+    tts_text = raw_text.strip()
+    if not voice_tags and emotion != "neutral" and tts_text:
+        tts_text = f"[{emotion}] {tts_text}"
+
+    # Clean text has all bracket tags stripped and clean punctuation for subtitles / chat bubbles
+    clean_text = re.sub(r"\[\s*[a-zA-Z_-]+\s*\]", "", raw_text)
+    clean_text = re.sub(r"\s*([,;!?.])", r"\1", clean_text)
+    clean_text = re.sub(r"\s+", " ", clean_text).strip()
     if not clean_text or not re.search(r"[\w\u4e00-\u9fff]", clean_text):
         clean_text = "I'm right here with you! What's on your mind?"
+        tts_text = clean_text
 
-    return clean_text, emotion, action_name, memory_facts, task_op, timer_op
+    return clean_text, tts_text, emotion, action_name, memory_facts, task_op, timer_op
 
 
 def generate_reply(
@@ -151,8 +197,9 @@ def generate_reply(
     memory: MemoryManager,
     image_bytes: Optional[bytes] = None,
     image_mime: Optional[str] = None,
+    gaming_mode: bool = False,
 ) -> dict:
-    """Returns {"text", "emotion", "action", "action_result", "new_facts",
+    """Returns {"text", "tts_text", "emotion", "action", "action_result", "new_facts",
     "milestones", "affection"}. image_bytes/image_mime, if provided, is the
     latest screen or webcam frame — see server.py's screen_frame/
     webcam_frame handling. Silently ignored if the active provider/model
@@ -181,12 +228,13 @@ def generate_reply(
         available_actions=available_actions,
         has_vision=caps["supports_vision"] and image_bytes is not None,
         has_search=caps["supports_search"],
+        gaming_mode=gaming_mode,
     )
 
     raw_reply, usage = provider.generate(
         system_prompt, memory.get_recent_history(), user_text, image_bytes, image_mime,
     )
-    reply_text, emotion, action_name, new_facts, task_op, timer_op = _split_tags(raw_reply)
+    clean_text, tts_text, emotion, action_name, new_facts, task_op, timer_op = _split_tags(raw_reply)
 
     # She decides what's worth remembering (via the [memory: ...] tag) —
     # no cap, no auto-eviction; see MemoryManager.remember_fact/forget_fact.
@@ -202,7 +250,7 @@ def generate_reply(
 
     # Only persist genuine character dialogues to memory, never API failure or quota messages
     is_error_reply = any(
-        reply_text.startswith(prefix)
+        clean_text.startswith(prefix)
         for prefix in (
             "Gemini error:",
             "Gemini Authentication Failed",
@@ -210,18 +258,27 @@ def generate_reply(
             "Gemini Model Unavailable",
             "Error:",
             "No GEMINI_API_KEY",
+            "Request timed out",
+            "Could not connect",
+            "Failed connecting",
+            "Authentication Failed",
+            "Rate Limit",
+            "Model Retired",
+            "Model Not Found",
+            "Provider Error",
         )
     )
     if not is_error_reply:
         memory.add_turn("user", user_text)
-        memory.add_turn("assistant", reply_text)
+        memory.add_turn("assistant", clean_text)
         milestones = memory.check_new_milestones()
         memory.save()
     else:
         milestones = []
 
     return {
-        "text": reply_text,
+        "text": clean_text,
+        "tts_text": tts_text,
         "emotion": emotion,
         "action": action_name,
         "action_result": action_result,
@@ -267,7 +324,7 @@ def generate_diary_entry(memory: MemoryManager) -> str:
 
     # Belt-and-suspenders: strip any tags that slip through even though the
     # prompt above asks her not to include them.
-    entry_text, _, _, _, _, _ = _split_tags(entry_text)
+    entry_text, _, _, _, _, _, _ = _split_tags(entry_text)
 
     memory.add_diary_entry(entry_text)
     memory.save()
@@ -296,12 +353,13 @@ def generate_proactive_thought(memory: MemoryManager, trigger_context: str = "in
     if usage:
         usage_tracker.add_gemini_usage(usage.get("input_tokens", 0), usage.get("output_tokens", 0))
 
-    clean_text, emotion, action_name, memory_facts, _, _ = _split_tags(reply_text)
+    clean_text, tts_text, emotion, action_name, memory_facts, _, _ = _split_tags(reply_text)
     memory.add_turn("assistant", clean_text)
     memory.save()
 
     return {
         "text": clean_text,
+        "tts_text": tts_text,
         "emotion": emotion,
         "action": action_name,
         "affection": memory.state.affection,

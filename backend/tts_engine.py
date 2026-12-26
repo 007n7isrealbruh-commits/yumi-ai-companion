@@ -35,17 +35,34 @@ def _resolve_fish_voice_id(custom_id: str = "") -> str:
     return HARDCODED_VOICE_ID.strip() or settings.fish_audio_voice_id.strip()
 
 
+def strip_voice_tags(text: str) -> str:
+    """Strips voice emotion / sound cue tags (e.g. [happy], [angry], [sigh]) for clean subtitle/caption display."""
+    if not text:
+        return ""
+    # Strip bracketed voice tags, e.g. [happy], [angry], [sigh], [whispering], [flustered]
+    cleaned = re.sub(r"\[\s*[a-zA-Z_-]+\s*\]", "", text)
+    # Strip any system metadata tags if present
+    cleaned = re.sub(r"\[\s*[^\]]+:[^\]]*\]", "", cleaned)
+    # Clean up punctuation spacing and multiple spaces
+    cleaned = re.sub(r"\s*([,;!?.])", r"\1", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
 def split_into_speech_chunks(text: str, target_words: int = 18) -> List[str]:
-    """Splits reply text into natural sentence chunks for low-latency, expressive streaming."""
+    """Splits reply text into natural sentence chunks for low-latency, expressive streaming,
+    preserving voice tags like [happy], [angry], [sigh] attached to their sentences."""
     text = (text or "").strip()
     if not text:
         return []
 
-    # Strip reasoning tags, stage directions, asterisks, brackets, and markdown symbols
+    # Strip reasoning tags, stage directions, asterisks, system tags, and markdown symbols
     cleaned = re.sub(r"<think(?:ing)?>.*?</think(?:ing)?>", "", text, flags=re.DOTALL | re.IGNORECASE)
     cleaned = re.sub(r"<thought>.*?</thought>", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
     cleaned = re.sub(r'\*[^*]+\*', '', cleaned)
-    cleaned = re.sub(r'\[[^\]]+\]', '', cleaned)
+    # Strip system tags like [emotion: happy], [memory: ...], [task: ...], [timer: ...]
+    cleaned = re.sub(r"\[\s*(?:emotion|memory|task|timer|alarm|action)\b[^\]]*\]", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\[\s*[^\]]+:[^\]]*\]", "", cleaned)
     cleaned = re.sub(r'[*_~`#]', '', cleaned).strip()
     if not cleaned:
         cleaned = text.strip()
@@ -96,7 +113,11 @@ def split_into_speech_chunks(text: str, target_words: int = 18) -> List[str]:
             bundle = s_clean
         else:
             bundle_words = len(bundle.split())
-            if bundle_words < 8:
+            starts_with_tag = bool(re.match(r"^\[[a-zA-Z_-]+\]", s_clean))
+            if starts_with_tag and bundle_words >= 4:
+                chunks.append(bundle.strip())
+                bundle = s_clean
+            elif bundle_words < 8:
                 bundle = f"{bundle} {s_clean}"
             elif bundle_words + len(s_clean.split()) <= target_words:
                 bundle = f"{bundle} {s_clean}"
@@ -168,6 +189,11 @@ def _synthesize_elevenlabs(
     custom_voice_id: str = "",
     custom_model: str = "",
 ) -> Tuple[bytes, Optional[str]]:
+    # ElevenLabs does not use bracket tags; strip them so they are not spoken aloud
+    text = strip_voice_tags(text)
+    if not text:
+        return b"", "Text cannot be empty."
+
     api_key = (custom_key or settings.elevenlabs_api_key).strip()
     if not api_key:
         return b"", "ElevenLabs API key is missing. Add your xi-api-key in Voice settings."

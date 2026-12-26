@@ -88,8 +88,8 @@ class OpenAICompatibleProvider:
         if self.api_key and self.api_key not in ("not-needed", "none"):
             headers["Authorization"] = f"Bearer {self.api_key}"
 
-        max_tokens = getattr(settings, "gemini_max_output_tokens", 512) or 512
-        max_tokens = max(100, min(max_tokens, 2048))
+        max_tokens = getattr(settings, "gemini_max_output_tokens", 250) or 250
+        max_tokens = max(80, min(max_tokens, 350))
         temperature = getattr(settings, "gemini_temperature", 0.7) if hasattr(settings, "gemini_temperature") else 0.7
 
         payload = {
@@ -100,7 +100,7 @@ class OpenAICompatibleProvider:
         }
 
         try:
-            resp = requests.post(url, json=payload, headers=headers, timeout=60)
+            resp = requests.post(url, json=payload, headers=headers, timeout=25)
             if resp.status_code == 200:
                 data = resp.json()
                 choices = data.get("choices", [])

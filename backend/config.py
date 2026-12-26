@@ -74,6 +74,7 @@ class Settings:
     proactive_enabled: bool = True
     proactive_idle_seconds: int = 120
     wake_word_enabled: bool = False
+    background_mode: str = "studio"
 
 
 def load_settings() -> Settings:
@@ -137,6 +138,7 @@ def load_settings() -> Settings:
         proactive_enabled=_optional("PROACTIVE_ENABLED", "true").lower() == "true",
         proactive_idle_seconds=int(_optional("PROACTIVE_IDLE_SECONDS", "120")),
         wake_word_enabled=_optional("WAKE_WORD_ENABLED", "false").lower() == "true",
+        background_mode=_optional("BACKGROUND_MODE", "studio"),
     )
 
 

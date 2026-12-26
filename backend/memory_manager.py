@@ -153,6 +153,7 @@ class MemoryState:
     history: List[Dict[str, str]] = field(default_factory=list)
     milestones_hit: List[str] = field(default_factory=list)
     diary_entries: List[Dict[str, Any]] = field(default_factory=list)
+    custom_vrm_name: Optional[str] = None
     created_at: float = field(default_factory=time.time)
     last_seen_at: float = field(default_factory=time.time)
 
@@ -254,6 +255,7 @@ def _migrate(raw: Dict[str, Any]) -> Dict[str, Any]:
                 })
         raw["memory_nodes"] = nodes
         raw.setdefault("is_onboarded", bool(raw.get("interaction_count", 0) > 0 or raw.get("custom_personality") or len(existing_facts) > 0))
+        raw.setdefault("custom_vrm_name", None)
         raw["schema_version"] = 5
         version = 5
 

@@ -10,14 +10,18 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
   
-  <link rel="stylesheet" href="style.css?v=3" />
+  <link rel="stylesheet" href="style.css?v=10" />
 </head>
 <body data-avatar-bg="studio">
   <div id="app">
+    <!-- Custom Device Background Layer -->
+    <div id="custom-bg-layer" class="custom-bg-layer"></div>
     <!-- 3D WebGL Avatar Viewport -->
     <canvas id="scene-canvas"></canvas>
     <!-- 2.5D Live2D Avatar Viewport -->
     <canvas id="live2d-canvas" style="display:none; position:absolute; inset:0; width:100%; height:100%; z-index:1; pointer-events:auto;"></canvas>
+    <!-- 2.5D PixiJS Live2D Cubism Viewport -->
+    <canvas id="live2d-pixi-canvas" style="display:none; position:absolute; inset:0; width:100%; height:100%; z-index:1; pointer-events:auto;"></canvas>
     
     <!-- Ambient Scene Grid / Light Overlay (Cosmetic Utsuwa depth) -->
     <div class="ambient-glow"></div>
@@ -136,6 +140,14 @@
       <p id="caption-text" class="dialogue-body"></p>
     </div>
 
+    <!-- User Speech Bubble -->
+    <div id="user-bubble" class="hidden">
+      <div class="user-bubble-header">
+        <span class="bubble-sender-tag">You</span>
+      </div>
+      <div id="user-bubble-text"></div>
+    </div>
+
     <!-- The User Messaging Box: Floating Glass Composer Capsule -->
     <div id="input-bar" class="glass-composer">
       <!-- Attachment / Vision Menu Button -->
@@ -202,7 +214,17 @@
         <span>Upload VRM Model</span>
         <input id="vrm-upload" type="file" accept=".vrm" hidden />
       </label>
-      <button id="screen-share-toggle" class="popover-item" type="button">
+      <label class="popover-item">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10"></circle>
+          <path d="M8 14s1.5 2 4 2 4-2 4-2"></path>
+          <line x1="9" y1="9" x2="9.01" y2="9"></line>
+          <line x1="15" y1="15.01" x2="15" y2="15"></line>
+        </svg>
+        <span>Upload Live2D Avatar (.zip)</span>
+        <input id="live2d-upload" type="file" accept=".zip" hidden />
+      </label>
+      <button id="screen-share-toggle" class="popover-item" type="button" aria-pressed="false">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
           <line x1="8" y1="21" x2="16" y2="21"></line>
@@ -210,13 +232,28 @@
         </svg>
         <span>Screen Share: off</span>
       </button>
-      <button id="webcam-toggle" class="popover-item" type="button">
+      <button id="webcam-toggle" class="popover-item" type="button" aria-pressed="false">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
           <circle cx="12" cy="13" r="4"></circle>
         </svg>
         <span>Webcam: off</span>
       </button>
+      <p class="popover-hint">While on, selected screen/camera frames are sent to your configured vision-capable AI provider for the next reply. They are not saved locally.</p>
+      <button id="gaming-mode-toggle" class="popover-item" type="button" aria-pressed="false">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M6 12h4m-2-2v4"></path>
+          <path d="M15 11h.01M18 13h.01"></path>
+          <path d="M7 6h10a4 4 0 0 1 3.8 2.8l1.5 5a3 3 0 0 1-4.7 3.3L15 15H9l-2.6 2.1a3 3 0 0 1-4.7-3.3l1.5-5A4 4 0 0 1 7 6z"></path>
+        </svg>
+        <span>Gaming Companion: off</span>
+      </button>
+      <p class="popover-hint">For gameplay reactions, turn this on and share the game window above. Screen sharing still requires your approval.</p>
+      <div class="popover-heading">Desktop Controls</div>
+      <p class="popover-hint">These buttons only launch approved Windows apps; no keyboard, mouse, or arbitrary command control.</p>
+      <button class="popover-item" type="button" data-desktop-action="open_calculator">🧮 <span>Open Calculator</span></button>
+      <button class="popover-item" type="button" data-desktop-action="open_notepad">📝 <span>Open Notepad</span></button>
+      <button class="popover-item" type="button" data-desktop-action="open_file_explorer">📁 <span>Open File Explorer</span></button>
       <label class="popover-item">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
@@ -393,7 +430,7 @@
               <div class="form-group">
                 <label>Archetype Presets</label>
                 <div class="preset-chips small">
-                  <button type="button" class="chip-btn-sm" data-preset="tsundere">🌸 Tsundere</button>
+                  <button type="button" class="chip-btn-sm" data-preset="tsundere">🌸 Tsundere (Dataset)</button>
                   <button type="button" class="chip-btn-sm" data-preset="sweet">💖 Sweet &amp; Caring</button>
                   <button type="button" class="chip-btn-sm" data-preset="gamer">🎮 Sarcastic Gamer</button>
                   <button type="button" class="chip-btn-sm" data-preset="calm">☕ Calm Philosopher</button>
@@ -404,13 +441,35 @@
                 <label for="setting-personality-text">Custom Persona Instructions</label>
                 <textarea id="setting-personality-text" class="settings-field" rows="3" placeholder="Describe her tone, quirks, speech style, or background story..."></textarea>
               </div>
+
+              <div class="dataset-badge-card" id="dataset-info-card" style="margin-top: 12px; padding: 12px 14px; background: rgba(255, 105, 180, 0.08); border: 1px solid rgba(255, 105, 180, 0.25); border-radius: 8px;">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
+                  <span style="font-weight: 600; font-size: 0.82rem; color: #ff69b4; display: flex; align-items: center; gap: 5px;">
+                    ✦ Tsundere Personality Dataset
+                  </span>
+                  <span id="dataset-status-tag" class="chip-badge" style="font-size: 0.7rem; padding: 2px 7px; background: rgba(34, 197, 94, 0.15); color: #22c55e; border-radius: 4px; border: 1px solid rgba(34, 197, 94, 0.3);">
+                    Active
+                  </span>
+                </div>
+                <p id="dataset-summary-text" style="font-size: 0.75rem; color: var(--text-muted, #94a3b8); margin: 0 0 10px 0; line-height: 1.4;">
+                  495 lines, 8 signature scenarios &amp; 10 dialogue categories (Gaming, Tech, Roasting, Flirting, Emotional Support, etc.) dynamically shaping LLM responses.
+                </p>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                  <button type="button" id="btn-export-finetune" class="secondary-btn-sm" style="font-size: 0.72rem; padding: 4px 10px; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;">
+                    ⚡ Export Fine-Tuning JSONL
+                  </button>
+                  <a id="btn-download-gemini-jsonl" href="/dataset/download/gemini_finetune_dataset.jsonl" target="_blank" download class="secondary-btn-sm" style="font-size: 0.72rem; padding: 4px 10px; border-radius: 4px; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
+                    📥 Download Gemini JSONL
+                  </a>
+                </div>
+              </div>
             </div>
 
             <div class="settings-card">
               <div class="card-heading">
                 <span class="card-title">Atmosphere &amp; Backdrop</span>
               </div>
-              <div class="radio-segment">
+              <div class="radio-segment" style="flex-wrap: wrap;">
                 <label class="segment-option">
                   <input type="radio" name="bg-mode" value="studio" />
                   <span>Studio Dark</span>
@@ -427,6 +486,49 @@
                   <input type="radio" name="bg-mode" value="transparent" />
                   <span>Transparent (OBS)</span>
                 </label>
+                <label class="segment-option">
+                  <input type="radio" name="bg-mode" value="custom" />
+                  <span>🖼️ Custom Image</span>
+                </label>
+              </div>
+
+              <!-- Custom Background Image Controls -->
+              <div id="custom-bg-controls" class="custom-bg-controls hidden" style="margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--glass-border);">
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+                  <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <label class="glass-pill-btn file-btn" style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer;">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                        <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+                        <circle cx="8.5" cy="8.5" r="1.5"></circle>
+                        <polyline points="21 15 16 10 5 21"></polyline>
+                      </svg>
+                      <span>Choose Image</span>
+                      <input id="custom-bg-input" type="file" accept="image/*" hidden />
+                    </label>
+                    <button type="button" id="custom-bg-clear-btn" class="glass-pill-btn secondary-btn hidden">
+                      ✕ Remove Image
+                    </button>
+                  </div>
+                  <span id="custom-bg-status" class="hint" style="margin: 0; font-size: 0.8rem;">No image uploaded yet</span>
+                </div>
+
+                <!-- Live Preview Thumbnail & Tuning Sliders -->
+                <div id="custom-bg-tuning" class="custom-bg-tuning hidden" style="margin-top: 12px; display: flex; flex-direction: column; gap: 10px;">
+                  <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+                    <span class="hint" style="margin: 0;">Backdrop Blur</span>
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                      <input type="range" id="custom-bg-blur-slider" min="0" max="24" step="1" value="0" style="width: 110px;" />
+                      <span id="custom-bg-blur-val" class="hint" style="margin: 0; min-width: 32px; text-align: right;">0px</span>
+                    </div>
+                  </div>
+                  <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+                    <span class="hint" style="margin: 0;">Backdrop Dim</span>
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                      <input type="range" id="custom-bg-dim-slider" min="0" max="75" step="5" value="0" style="width: 110px;" />
+                      <span id="custom-bg-dim-val" class="hint" style="margin: 0; min-width: 32px; text-align: right;">0%</span>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -493,7 +595,21 @@
               
               <div class="form-group">
                 <label for="setting-llm-provider">Active Provider</label>
-                <select id="setting-llm-provider" class="settings-field"></select>
+                <select id="setting-llm-provider" class="settings-field">
+                  <option value="gemini" selected>Google Gemini</option>
+                  <option value="openai">OpenAI</option>
+                  <option value="groq">Groq</option>
+                  <option value="nvidia">NVIDIA NIM</option>
+                  <option value="deepseek">DeepSeek</option>
+                  <option value="xai">xAI (Grok)</option>
+                  <option value="openrouter">OpenRouter (cloud)</option>
+                  <option value="ollama">Ollama (local)</option>
+                  <option value="lmstudio">LM Studio (local)</option>
+                  <option value="koboldcpp">KoboldCPP (local)</option>
+                  <option value="vllm">vLLM (local)</option>
+                  <option value="mock">Offline Companion (Local)</option>
+                  <option value="custom">Custom (OpenAI-compatible)</option>
+                </select>
               </div>
 
               <div class="form-group">
@@ -625,6 +741,26 @@
                   <input id="setting-eleven-voice-id" class="settings-field" type="text" value="21m00Tcm4TlvDq8ikWAM" />
                 </div>
               </div>
+
+              <!-- Browser Speech Settings Notice -->
+              <div id="section-browser-tts" class="hidden" style="margin-top:12px; padding:12px 14px; background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 8px;">
+                <div style="font-weight:600; font-size:0.85rem; color:#38bdf8; margin-bottom:4px; display:flex; align-items:center; gap:6px;">
+                  🌐 Browser Web Speech Active
+                </div>
+                <p class="hint" style="margin:0; font-size:0.78rem; line-height:1.4;">
+                  Uses your device's built-in speech engine. Completely offline, zero latency, and requires no API keys or cloud quotas.
+                </p>
+              </div>
+
+              <!-- Muted Notice -->
+              <div id="section-muted-tts" class="hidden" style="margin-top:12px; padding:12px 14px; background: rgba(148, 163, 184, 0.08); border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 8px;">
+                <div style="font-weight:600; font-size:0.85rem; color:var(--text-secondary); margin-bottom:4px; display:flex; align-items:center; gap:6px;">
+                  🔇 Audio Muted (Captions Only)
+                </div>
+                <p class="hint" style="margin:0; font-size:0.78rem; line-height:1.4;">
+                  Speech audio output is disabled. Responses will be displayed exclusively in dialogue subtitles and conversation history.
+                </p>
+              </div>
             </div>
 
             <div class="settings-card">
@@ -660,7 +796,8 @@
                   <option value="google">Google Web Speech (Cloud / Free)</option>
                   <option value="whisper">Whisper STT (Local / Multi-engine)</option>
                 </select>
-                <span id="whisper-status-hint" class="hint">Local Whisper runs offline. Automatically falls back if unavailable.</span>
+                <span id="whisper-status-hint" class="hint hidden">Local Whisper runs offline. Automatically falls back if unavailable.</span>
+                <span id="google-stt-hint" class="hint">Continuous cloud speech recognition via Google Web Speech. Free, zero-setup, and instant response.</span>
               </div>
 
               <div class="form-group" id="row-whisper-model-size">
@@ -835,16 +972,73 @@
               </div>
             </div>
 
-            <div class="settings-card">
+            <div class="settings-card" id="vrm-upload-card">
               <div class="card-heading">
                 <span class="card-title">Custom 3D Avatar (VRM)</span>
               </div>
               <p class="hint">Load any custom VRM 0.x or 1.0 avatar model from VRoid Hub or your local storage.</p>
-              <label class="primary-btn glow-btn file-btn" style="display:inline-flex; align-items:center; gap:8px;">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
-                <span>Select .VRM Avatar File</span>
-                <input id="vrm-panel-upload" type="file" accept=".vrm" hidden />
-              </label>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:8px;">
+                <label class="primary-btn glow-btn file-btn" style="display:inline-flex; align-items:center; gap:8px;">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                  <span>Select .VRM Avatar File</span>
+                  <input id="vrm-panel-upload" type="file" accept=".vrm" hidden />
+                </label>
+                <button type="button" id="vrm-reset-default-btn" class="secondary-btn hidden" style="font-size:12px; padding:6px 14px;">
+                  ↺ Reset to Default Avatar
+                </button>
+              </div>
+              <p id="vrm-upload-status" class="hint" style="margin-top:6px; font-weight:500;">Using default base avatar</p>
+            </div>
+
+            <!-- Avatar Vertical Position / Height Calibration -->
+            <div class="settings-card" id="avatar-height-setting-card">
+              <div class="card-heading">
+                <span class="card-title">Avatar Height &amp; Vertical Position</span>
+              </div>
+              <p class="hint">Adjust avatar framing up or down if custom models load too high or low:</p>
+              <div style="display:flex; align-items:center; gap:8px; margin-top:8px; flex-wrap:wrap;">
+                <button type="button" class="chip-btn" id="avatar-pos-down-btn" title="Lower avatar position">▼ Lower (-0.15m)</button>
+                <button type="button" class="chip-btn active" id="avatar-pos-reset-btn" title="Reset to default">● Default (0m)</button>
+                <button type="button" class="chip-btn" id="avatar-pos-up-btn" title="Raise avatar position">▲ Raise (+0.15m)</button>
+              </div>
+              <div style="display:flex; align-items:center; gap:12px; margin-top:10px;">
+                <input id="avatar-y-slider" type="range" min="-0.8" max="0.8" step="0.02" value="0" style="flex:1;" />
+                <span id="avatar-y-val" style="font-family:var(--font-mono); font-size:12px; min-width:48px;">0.00m</span>
+              </div>
+            </div>
+
+            <!-- Custom 2.5D Live2D Avatar Upload -->
+            <!-- Custom 2.5D Live2D Avatar Selection & Upload -->
+            <div class="settings-card" id="live2d-upload-card">
+              <div class="card-heading">
+                <span class="card-title">2.5D Live2D Avatar Model</span>
+              </div>
+              <p class="hint">Switch between installed Live2D sample models or upload a custom model (.zip):</p>
+
+              <div class="form-group" style="margin-top:8px;">
+                <label for="setting-live2d-model-select">Active Live2D Model</label>
+                <select id="setting-live2d-model-select" class="settings-field">
+                  <option value="hiyori_free" selected>🌸 Hiyori (Free Sample Model - Ready)</option>
+                  <option value="hiyori_pro">🌟 Hiyori Pro (Detailed Model - Ready)</option>
+                  <option value="procedural">🎨 Procedural Anime Face (Built-in)</option>
+                </select>
+              </div>
+
+              <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:8px;">
+                <button type="button" id="btn-load-selected-live2d" class="primary-btn glow-btn" style="font-size:12px; padding:6px 14px;">
+                  Load Selected Model
+                </button>
+                <label class="secondary-btn file-btn" style="display:inline-flex; align-items:center; gap:8px; font-size:12px; padding:6px 14px; cursor:pointer;">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M8 14s1.5 2 4 2 4-2 4-2"></path><line x1="9" y1="9" x2="9.01" y2="9"></line><line x1="15" y1="15.01" x2="15" y2="15"></line></svg>
+                  <span>Upload Live2D .zip</span>
+                  <input id="live2d-panel-upload" type="file" accept=".zip" hidden />
+                </label>
+                <button type="button" id="live2d-reset-preset-btn" class="secondary-btn hidden" style="font-size:12px; padding:6px 14px;">
+                  ↺ Reset to Preset Model
+                </button>
+              </div>
+              <p id="live2d-upload-status" class="hint" style="margin-top:6px;"></p>
+              <div class="preset-chips" id="live2d-motion-chips" style="margin-top:8px; display:none;"></div>
             </div>
 
             <div class="settings-card">
@@ -867,20 +1061,38 @@
               <div class="card-heading">
                 <span class="card-title">Motion &amp; Gesture Library</span>
               </div>
-              <p class="hint">Trigger expressive full-body anime poses and gestures:</p>
+              <p class="hint">Trigger expressive anime gestures (100% natural, smooth Utsuwa motion):</p>
               <div class="preset-chips" id="gesture-test-chips">
                 <button type="button" class="chip-btn" data-test-gesture="wave">👋 Wave</button>
-                <button type="button" class="chip-btn" data-test-gesture="nod">🙆 Nod</button>
-                <button type="button" class="chip-btn" data-test-gesture="pout">😤 Pout (Tsundere)</button>
                 <button type="button" class="chip-btn" data-test-gesture="bow">🙇 Bow</button>
+                <button type="button" class="chip-btn" data-test-gesture="nod">🙆 Nod</button>
+                <button type="button" class="chip-btn" data-test-gesture="peace">✌️ Peace</button>
                 <button type="button" class="chip-btn" data-test-gesture="cheer">🎉 Cheer</button>
-                <button type="button" class="chip-btn" data-test-gesture="stretch">🧘 Stretch</button>
+                <button type="button" class="chip-btn" data-test-gesture="shoot">👉 Shoot / Point</button>
+                <button type="button" class="chip-btn" data-test-gesture="model_pose">💃 Model Pose</button>
+                <button type="button" class="chip-btn" data-test-gesture="pout">😤 Pout</button>
+                <button type="button" class="chip-btn" data-test-gesture="spin">💫 Spin</button>
+                <button type="button" class="chip-btn" data-test-gesture="squat">🧎 Squat</button>
+                <button type="button" class="chip-btn" data-test-gesture="stretch">🧘 Full Body</button>
                 <button type="button" class="chip-btn" data-test-gesture="thinking">🤔 Thinking</button>
+              </div>
+
+              <p class="hint" style="margin-top:12px;">Hold static expressive anime photo stances:</p>
+              <div class="preset-chips" id="pose-test-chips">
+                <button type="button" class="chip-btn" data-test-pose="wave">📸 Wave Pose</button>
+                <button type="button" class="chip-btn" data-test-pose="peace">📸 Peace Pose</button>
+                <button type="button" class="chip-btn" data-test-pose="point">📸 Point Pose</button>
+                <button type="button" class="chip-btn" data-test-pose="model_pose">📸 Model Pose</button>
+                <button type="button" class="chip-btn" data-test-pose="squat">📸 Squat Pose</button>
+                <button type="button" class="chip-btn" data-test-pose="present">📸 Present Pose</button>
+                <button type="button" class="chip-btn" data-test-pose="rest">📸 Rest Stance</button>
+                <button type="button" class="chip-btn" data-test-pose="sway">📸 Sway Stance</button>
+                <button type="button" class="chip-btn secondary-btn" data-test-pose="idle">⏹️ Return to Idle</button>
               </div>
             </div>
 
             <!-- Feature 1: VRMA Motion Capture Clip Loader -->
-            <div class="settings-card">
+            <div class="settings-card" id="vrma-mocap-card">
               <div class="card-heading">
                 <span class="card-title">VRMA Motion Capture Library</span>
                 <span class="badge tier-badge" id="vrma-count-badge">0 Clips</span>
@@ -1014,7 +1226,7 @@
           <div class="form-group">
             <label for="onboard-personality-input">Select Her Personality Archetype</label>
             <div class="preset-chips">
-              <button type="button" class="chip-btn active" data-preset="tsundere">🌸 Tsundere</button>
+              <button type="button" class="chip-btn active" data-preset="tsundere">🌸 Tsundere (Dataset)</button>
               <button type="button" class="chip-btn" data-preset="sweet">💖 Sweet &amp; Caring</button>
               <button type="button" class="chip-btn" data-preset="gamer">🎮 Sarcastic Gamer</button>
               <button type="button" class="chip-btn" data-preset="calm">☕ Calm Philosopher</button>
@@ -1110,6 +1322,31 @@
     </div>
   </div>
 
+  <!-- ============================================================
+       PRIVATE DIARY ENTRY VIEWER MODAL
+       ============================================================ -->
+  <div id="diary-modal" class="modal-backdrop hidden">
+    <div class="modal-card diary-modal-card">
+      <div class="modal-header diary-modal-header">
+        <div class="diary-modal-title-group">
+          <span class="diary-modal-icon">📖</span>
+          <div>
+            <h2 id="diary-modal-title">Her Private Diary</h2>
+            <span id="diary-modal-date" class="diary-modal-date"></span>
+          </div>
+        </div>
+        <button id="close-diary-modal" class="glass-btn icon-btn-sm" type="button" aria-label="Close" style="width:32px; height:32px; font-size:16px;">&times;</button>
+      </div>
+      <div class="diary-modal-body">
+        <div id="diary-modal-text" class="diary-entry-full-text"></div>
+      </div>
+      <div class="diary-modal-footer">
+        <span class="diary-modal-hint">🌸 Intimate reflections written autonomously</span>
+        <button id="diary-modal-done-btn" type="button" class="primary-btn glow-btn small-btn">Close Entry</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Studio Photo Flash Overlay -->
   <div id="photo-flash-overlay" class="photo-flash-overlay"></div>
 
@@ -1139,9 +1376,30 @@
   }
   </script>
 
+  <script src="https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/gh/dylanNew/live2d/webgl/Live2D/lib/live2d.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/pixi.js@6.5.2/dist/browser/pixi.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/pixi-live2d-display@0.4.0/dist/index.min.js"></script>
+
   <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.wasm.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.29/dist/bundle.min.js"></script>
 
-  <script type="module" src="js/app.js?v=3"></script>
+  <script type="module" src="js/app.js?v=28"></script>
+  <script>
+    // Failsafe immediate click bindings for settings drawer & loader dismissal
+    document.getElementById('settings-toggle')?.addEventListener('click', function(e) {
+      if (typeof window.toggleSettingsDrawer === 'function') {
+        window.toggleSettingsDrawer();
+      } else {
+        var d = document.getElementById('settings-drawer');
+        if (d) d.classList.toggle('hidden');
+      }
+    });
+    document.getElementById('avatar-loader-close-btn')?.addEventListener('click', function() {
+      var l = document.getElementById('avatar-loader');
+      if (l) l.classList.add('hidden');
+    });
+  </script>
 </body>
 </html>

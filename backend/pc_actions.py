@@ -1,8 +1,7 @@
 """
 backend/pc_actions.py
 
-"PC control", scoped down to something actually safe to wire up to an LLM
-that also has vision (screen/webcam) and web search.
+"PC control", scoped down to allowlisted actions and direct user approval.
 
 WHY THIS IS AN ALLOWLIST AND NOT "LET HER RUN COMMANDS":
 Gemini's output is, in part, downstream of what it reads off your screen
@@ -14,13 +13,12 @@ Restricting the model to picking a NAME from a fixed list defined here
 (never a value it invents) closes that off: the worst it can do is
 trigger an action YOU pre-approved and wrote yourself.
 
-HOW TO ADD YOUR OWN ACTIONS
-Add an entry to ACTIONS below: a short NAME (what Yumi will say/tag), and
-either a `command` (list of args, passed straight to subprocess — never a
-shell string, so no shell-injection surface either) or a `url` to open in
-the default browser. Keep each action single-purpose.
+Model-triggered actions stay disabled unless you explicitly add entries
+to ACTIONS. DESKTOP_ACTIONS are UI-only and run after a direct user click.
+Every command is a fixed argument list; raw shell strings are never used.
 """
 
+import os
 import subprocess
 import webbrowser
 from typing import Dict, List, Optional, TypedDict
@@ -33,29 +31,40 @@ class ActionDef(TypedDict, total=False):
 
 
 # =============================================================================
-# EDIT THIS — add/remove actions here. Nothing else in the app needs to
-# change; build_system_prompt() and the server both just read this dict.
+# Model-triggered actions remain separately configurable and disabled
+# by default. UI-only desktop controls require a direct user click.
 # =============================================================================
-ACTIONS: Dict[str, ActionDef] = {
-    # "open_notepad": {"command": ["notepad.exe"], "description": "Opens Notepad (Windows)"},
-    # "open_browser": {"url": "https://www.google.com", "description": "Opens the browser"},
-    # "play_pause_media": {"command": ["playerctl", "play-pause"], "description": "Toggles media playback (Linux/playerctl)"},
-    # "volume_up": {"command": ["osascript", "-e", "set volume output volume ((output volume of (get volume settings)) + 10)"], "description": "Raises system volume (macOS)"},
-}
-# =============================================================================
+ACTIONS: Dict[str, ActionDef] = {}
+
+DESKTOP_ACTIONS: Dict[str, ActionDef] = {
+    "open_calculator": {
+        "command": ["calc.exe"],
+        "description": "Opens the Windows Calculator",
+    },
+    "open_notepad": {
+        "command": ["notepad.exe"],
+        "description": "Opens Windows Notepad",
+    },
+    "open_file_explorer": {
+        "command": ["explorer.exe"],
+        "description": "Opens Windows File Explorer",
+    },
+} if os.name == "nt" else {}
 
 
 def available_action_names() -> List[str]:
     return list(ACTIONS.keys())
 
 
-def execute_action(name: str) -> Optional[str]:
+def available_desktop_action_names() -> List[str]:
+    return list(DESKTOP_ACTIONS.keys())
+
+
+def _execute_action(name: str, actions: Dict[str, ActionDef]) -> Optional[str]:
     """Runs a pre-approved action by exact name. Returns a short status
     string on success, or None if the name isn't in the allowlist (which
-    the model should never produce, since build_system_prompt only ever
-    tells it about names from this same dict — but we check again here
-    regardless, since a prompt is not a security boundary)."""
-    action = ACTIONS.get(name)
+    the caller should never produce, but we check again regardless)."""
+    action = actions.get(name)
     if action is None:
         print(f"[PC_ACTIONS] Ignored unknown action name: {name!r} (not in allowlist).")
         return None
@@ -74,3 +83,11 @@ def execute_action(name: str) -> Optional[str]:
         return None
 
     return None
+
+
+def execute_action(name: str) -> Optional[str]:
+    return _execute_action(name, ACTIONS)
+
+
+def execute_desktop_action(name: str) -> Optional[str]:
+    return _execute_action(name, DESKTOP_ACTIONS)

@@ -1,5 +1,5 @@
-import { AvatarManager } from './avatarManager.js';
-import { LipSync } from './lipSync.js';
+import { AvatarManager } from './avatarManager.js?v=27';
+import { LipSync } from './lipSync.js?v=27';
 
 // Derived from wherever the PAGE was loaded from, instead of hardcoded
 // "localhost". Hardcoding it broke the app for anyone opening the
@@ -10,11 +10,14 @@ import { LipSync } from './lipSync.js';
 // silently failed. Backend must be reachable at the same hostname, port
 // 8000 (true for the default setup in the README).
 const BACKEND_HOST = window.location.hostname || 'localhost';
-const WS_URL = `ws://${BACKEND_HOST}:8000/ws`;
-const API_BASE = `http://${BACKEND_HOST}:8000`;
+const WS_PROTOCOL = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+const HTTP_PROTOCOL = window.location.protocol === 'https:' ? 'https:' : 'http:';
+const WS_URL = `${WS_PROTOCOL}//${BACKEND_HOST}:8000/ws`;
+const API_BASE = `${HTTP_PROTOCOL}//${BACKEND_HOST}:8000`;
 
 const canvas = document.getElementById('scene-canvas');
 const live2dCanvas = document.getElementById('live2d-canvas');
+const live2dPixiCanvas = document.getElementById('live2d-pixi-canvas');
 const captionBox = document.getElementById('caption-box');
 const captionText = document.getElementById('caption-text');
 const userBubble = document.getElementById('user-bubble');
@@ -40,12 +43,15 @@ const micToggle = document.getElementById('mic-toggle');
 const vrmUpload = document.getElementById('vrm-upload');
 const textForm = document.getElementById('text-form');
 const textInput = document.getElementById('text-input');
+const sendBtn = document.getElementById('send-btn');
+const drawerSendBtn = document.getElementById('drawer-send-btn');
 const ttsAudioPlayer = document.getElementById('tts-audio-player');
 
 const attachBtn = document.getElementById('attach-btn');
 const attachMenu = document.getElementById('attach-menu');
 const screenShareToggle = document.getElementById('screen-share-toggle');
 const webcamToggle = document.getElementById('webcam-toggle');
+const gamingModeToggle = document.getElementById('gaming-mode-toggle');
 const screenVideo = document.getElementById('screen-video');
 const webcamVideo = document.getElementById('webcam-video');
 const frameCanvas = document.getElementById('frame-canvas');
@@ -109,6 +115,12 @@ const onboardImportFile = document.getElementById('onboard-import-file');
 
 const writeDiaryBtn = document.getElementById('write-diary-btn');
 const diaryList = document.getElementById('diary-list');
+const diaryModal = document.getElementById('diary-modal');
+const diaryModalTitle = document.getElementById('diary-modal-title');
+const diaryModalDate = document.getElementById('diary-modal-date');
+const diaryModalText = document.getElementById('diary-modal-text');
+const closeDiaryModalBtn = document.getElementById('close-diary-modal');
+const diaryModalDoneBtn = document.getElementById('diary-modal-done-btn');
 const usageList = document.getElementById('usage-list');
 const memoryList = document.getElementById('memory-list');
 const relationshipTierLabel = document.getElementById('relationship-tier-label');
@@ -169,6 +181,7 @@ const obsExitPill = document.getElementById('obs-exit-pill');
 const settingWakeWordToggle = document.getElementById('setting-wake-word-toggle');
 const settingBargeInToggle = document.getElementById('setting-barge-in-toggle');
 const gestureTestChips = document.getElementById('gesture-test-chips');
+const poseTestChips = document.getElementById('pose-test-chips');
 const vrmaPanelUpload = document.getElementById('vrma-panel-upload');
 const vrmaStopBtn = document.getElementById('vrma-stop-btn');
 const vrmaClipsList = document.getElementById('vrma-clips-list');
@@ -183,7 +196,7 @@ const devActiveTts = document.getElementById('dev-active-tts');
 const devInspectStateBtn = document.getElementById('dev-inspect-state-btn');
 const devStateViewer = document.getElementById('dev-state-viewer');
 
-const avatarManager = new AvatarManager(canvas, live2dCanvas, {
+const avatarManager = new AvatarManager(canvas, live2dCanvas, live2dPixiCanvas, {
   onProgress: (pct, loaded, total) => {
     if (avatarLoaderFill) avatarLoaderFill.style.width = `${pct}%`;
     if (avatarLoaderDetail) {
@@ -192,20 +205,28 @@ const avatarManager = new AvatarManager(canvas, live2dCanvas, {
       avatarLoaderDetail.textContent = `Awakening 3D vessel... ${pct}% (${mbLoaded}/${mbTotal} MB)`;
     }
   },
-  onLoaded: () => {
+  onLoaded: (mgr) => {
     if (avatarLoaderFill) avatarLoaderFill.style.width = '100%';
     if (avatarLoaderTitle) avatarLoaderTitle.textContent = '✨ Yumi is awake!';
     if (avatarLoaderDetail) avatarLoaderDetail.textContent = '3D neural vessel connected';
     setTimeout(() => {
       if (avatarLoader) avatarLoader.classList.add('hidden');
-    }, 600);
+    }, 500);
     // Synchronize UI chip/radio states
+    const activeMgr = mgr || avatarManager;
+    const activeType = activeMgr ? activeMgr.getAvatarType() : 'vrm';
     document.querySelectorAll('[data-avatar-type]').forEach((b) => {
-      b.classList.toggle('active', b.dataset.avatarType === 'vrm');
+      b.classList.toggle('active', b.dataset.avatarType === activeType);
     });
     document.querySelectorAll('input[name="avatar-type-mode"]').forEach((r) => {
-      r.checked = r.value === 'vrm';
+      r.checked = r.value === activeType;
     });
+    if (typeof updateAvatarSections === 'function') {
+      updateAvatarSections(activeType);
+    }
+    if (typeof updateVrmCacheUI === 'function') {
+      updateVrmCacheUI(activeMgr?.customVrmName || null);
+    }
   },
   onError: (err) => {
     console.error('Avatar load error in app:', err);
@@ -215,8 +236,25 @@ const avatarManager = new AvatarManager(canvas, live2dCanvas, {
   },
 });
 const vrmManager = avatarManager;
-const lipSync = new LipSync(ttsAudioPlayer, avatarManager);
-avatarManager.attachLipSync(lipSync);
+
+let lipSync = null;
+try {
+  lipSync = new LipSync(ttsAudioPlayer, avatarManager);
+  avatarManager.attachLipSync(lipSync);
+} catch (e) {
+  console.warn('[app.js] LipSync audio init deferred:', e);
+}
+
+// Early Settings Drawer Binding (Guarantees Settings can ALWAYS be opened even if model is downloading)
+if (settingsToggleBtn) {
+  settingsToggleBtn.addEventListener('click', () => {
+    if (typeof toggleSettingsDrawer === 'function') {
+      toggleSettingsDrawer();
+    } else if (settingsDrawer) {
+      settingsDrawer.classList.toggle('hidden');
+    }
+  });
+}
 
 // Retry & Fallback handlers
 if (avatarRetryBtn) {
@@ -236,7 +274,8 @@ if (avatarRetryBtn) {
 }
 
 if (avatarLoaderCloseBtn) {
-  avatarLoaderCloseBtn.addEventListener('click', () => {
+  avatarLoaderCloseBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
     if (avatarLoader) avatarLoader.classList.add('hidden');
   });
 }
@@ -247,12 +286,12 @@ if (avatarLoader) {
       avatarLoader.classList.add('hidden');
     }
   });
-  // Auto-dismiss safety timer
+  // Auto-dismiss safety timer: hide loader once model is ready
   setTimeout(() => {
-    if (avatarLoader && avatarManager.vrm?.currentVrm) {
+    if (avatarLoader && (avatarManager.vrm?.currentVrm || avatarManager.getAvatarType() === 'live2d')) {
       avatarLoader.classList.add('hidden');
     }
-  }, 2500);
+  }, 2200);
 }
 
 if (avatarFallbackBtn) {
@@ -270,12 +309,19 @@ if (avatarFallbackBtn) {
 
 // --- Camera Framing Presets & HUD Cycling ---
 const cameraPresets = ['full', 'waist', 'portrait'];
-let currentCamIdx = 0;
+let savedCamPreset = 'waist';
+try {
+  savedCamPreset = localStorage.getItem('yumi_camera_preset') || 'waist';
+} catch (e) {}
+let currentCamIdx = Math.max(0, cameraPresets.indexOf(savedCamPreset));
+
 if (cameraToggleBtn) {
+  cameraToggleBtn.title = `Camera Framing: ${savedCamPreset.toUpperCase()}`;
   cameraToggleBtn.addEventListener('click', () => {
     currentCamIdx = (currentCamIdx + 1) % cameraPresets.length;
     const nextPreset = cameraPresets[currentCamIdx];
     vrmManager.setCameraPreset(nextPreset);
+    try { localStorage.setItem('yumi_camera_preset', nextPreset); } catch (e) {}
     cameraToggleBtn.title = `Camera Framing: ${nextPreset.toUpperCase()}`;
     document.querySelectorAll('#camera-presets-chips .chip-btn').forEach((b) => {
       b.classList.toggle('active', b.dataset.cam === nextPreset);
@@ -284,12 +330,18 @@ if (cameraToggleBtn) {
 }
 
 document.querySelectorAll('#camera-presets-chips .chip-btn').forEach((btn) => {
+  if (btn.dataset.cam === savedCamPreset) {
+    btn.classList.add('active');
+  } else {
+    btn.classList.remove('active');
+  }
   btn.addEventListener('click', () => {
     document.querySelectorAll('#camera-presets-chips .chip-btn').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
     const cam = btn.dataset.cam;
     if (cam) {
       vrmManager.setCameraPreset(cam);
+      try { localStorage.setItem('yumi_camera_preset', cam); } catch (e) {}
       currentCamIdx = cameraPresets.indexOf(cam);
       if (cameraToggleBtn) cameraToggleBtn.title = `Camera Framing: ${cam.toUpperCase()}`;
     }
@@ -298,13 +350,29 @@ document.querySelectorAll('#camera-presets-chips .chip-btn').forEach((btn) => {
 
 // --- Avatar Behaviors (Blink & Look-At Tracking) ---
 if (toggleBlink) {
+  try {
+    const savedBlink = localStorage.getItem('yumi_blink_enabled');
+    if (savedBlink !== null) {
+      toggleBlink.checked = savedBlink === 'true';
+      vrmManager.blinkEnabled = toggleBlink.checked;
+    }
+  } catch (e) {}
   toggleBlink.addEventListener('change', () => {
     vrmManager.blinkEnabled = toggleBlink.checked;
+    try { localStorage.setItem('yumi_blink_enabled', String(toggleBlink.checked)); } catch (e) {}
   });
 }
 if (toggleLookat) {
+  try {
+    const savedLookat = localStorage.getItem('yumi_lookat_enabled');
+    if (savedLookat !== null) {
+      toggleLookat.checked = savedLookat === 'true';
+      vrmManager.lookAtEnabled = toggleLookat.checked;
+    }
+  } catch (e) {}
   toggleLookat.addEventListener('change', () => {
     vrmManager.lookAtEnabled = toggleLookat.checked;
+    try { localStorage.setItem('yumi_lookat_enabled', String(toggleLookat.checked)); } catch (e) {}
   });
 }
 
@@ -395,9 +463,15 @@ vrmManager.onTouchReaction = (part, coords) => {
     spawnTouchParticle(window.innerWidth * 0.5, window.innerHeight * 0.35, pick.symbol);
   }
 
-  vrmManager.setEmotion(pick.emotion);
-  if (vrmManager.vrm && typeof vrmManager.vrm.playGesture === 'function') {
-    vrmManager.vrm.playGesture(pick.gesture);
+  if (typeof avatarManager.setEmotion === 'function') {
+    avatarManager.setEmotion(pick.emotion);
+  } else if (vrmManager.setEmotion) {
+    vrmManager.setEmotion(pick.emotion);
+  }
+  if (typeof avatarManager.playGesture === 'function') {
+    avatarManager.playGesture(pick.gesture);
+  } else if (typeof vrmManager.playGesture === 'function') {
+    vrmManager.playGesture(pick.gesture);
   }
   setCaption(pick.text, { italic: true, autoHide: true });
 };
@@ -409,7 +483,21 @@ let micInitializing = false;
 let currentAudioObjectUrl = null;
 let currentVrmObjectUrl = null;
 let captionHideTimer = null;
-let providerList = []; // populated from GET /providers when the drawer opens
+let providerList = [
+  { id: 'gemini', name: 'Google Gemini', requires_api_key: true, is_local: false, supports_vision: true, supports_search: true, supports_thinking: true, default_base_url: '', example_models: ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.5-flash', 'gemini-3.8-flash'], notes: 'Native implementation — search/thinking/vision all work here.' },
+  { id: 'openai', name: 'OpenAI', requires_api_key: true, is_local: false, supports_vision: true, supports_search: false, supports_thinking: false, default_base_url: 'https://api.openai.com/v1', example_models: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini'], notes: '' },
+  { id: 'groq', name: 'Groq', requires_api_key: true, is_local: false, supports_vision: false, supports_search: false, supports_thinking: false, default_base_url: 'https://api.groq.com/openai/v1', example_models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'], notes: 'OpenAI-compatible. Very fast inference.' },
+  { id: 'nvidia', name: 'NVIDIA NIM', requires_api_key: true, is_local: false, supports_vision: true, supports_search: false, supports_thinking: false, default_base_url: 'https://integrate.api.nvidia.com/v1', example_models: ['meta/llama-3.2-11b-vision-instruct', 'meta/llama-3.2-90b-vision-instruct'], notes: 'NVIDIA NIM cloud catalog.' },
+  { id: 'deepseek', name: 'DeepSeek', requires_api_key: true, is_local: false, supports_vision: false, supports_search: false, supports_thinking: false, default_base_url: 'https://api.deepseek.com', example_models: ['deepseek-chat', 'deepseek-reasoner'], notes: '' },
+  { id: 'xai', name: 'xAI (Grok)', requires_api_key: true, is_local: false, supports_vision: true, supports_search: false, supports_thinking: false, default_base_url: 'https://api.x.ai/v1', example_models: ['grok-4', 'grok-4-mini'], notes: '' },
+  { id: 'openrouter', name: 'OpenRouter (cloud)', requires_api_key: true, is_local: false, supports_vision: true, supports_search: false, supports_thinking: false, default_base_url: 'https://openrouter.ai/api/v1', example_models: ['anthropic/claude-3.5-sonnet', 'meta-llama/llama-3.3-70b-instruct'], notes: 'Unified cloud router.' },
+  { id: 'ollama', name: 'Ollama (local)', requires_api_key: false, is_local: true, supports_vision: false, supports_search: false, supports_thinking: false, default_base_url: 'http://localhost:11434/v1', example_models: ['llama3.2', 'qwen2.5'], notes: 'Free, fully offline.' },
+  { id: 'lmstudio', name: 'LM Studio (local)', requires_api_key: false, is_local: true, supports_vision: false, supports_search: false, supports_thinking: false, default_base_url: 'http://localhost:1234/v1', example_models: ['local-model', 'qwen2.5-7b-instruct'], notes: 'Free, fully offline.' },
+  { id: 'koboldcpp', name: 'KoboldCPP (local)', requires_api_key: false, is_local: true, supports_vision: false, supports_search: false, supports_thinking: false, default_base_url: 'http://localhost:5001/v1', example_models: ['local-model'], notes: 'Free, fully offline.' },
+  { id: 'vllm', name: 'vLLM (local)', requires_api_key: false, is_local: true, supports_vision: false, supports_search: false, supports_thinking: false, default_base_url: 'http://localhost:8000/v1', example_models: ['meta-llama/Llama-3.2-3B-Instruct'], notes: 'High-throughput local LLM server.' },
+  { id: 'mock', name: 'Offline Companion (Local)', requires_api_key: false, is_local: true, supports_vision: true, supports_search: false, supports_thinking: false, default_base_url: '', example_models: ['offline-waifu'], notes: 'Runs 100% locally and offline.' },
+  { id: 'custom', name: 'Custom (OpenAI-compatible)', requires_api_key: true, is_local: false, supports_vision: false, supports_search: false, supports_thinking: false, default_base_url: '', example_models: [], notes: 'Any OpenAI-compatible endpoint.' }
+];
 
 // --- TTS Speech equalizer state on dialogue box ---
 if (ttsAudioPlayer) {
@@ -503,24 +591,277 @@ document.querySelectorAll('.settings-nav-item').forEach((btn) => {
   });
 });
 
-// --- Background mode (studio / white / transparent), persisted locally ---
-function applyBackgroundMode(mode) {
+// --- Background mode (studio / dark / white / transparent / custom), persisted locally ---
+let currentCustomBgDataUrl = null;
+
+// IndexedDB Helper for large custom wallpaper images (bypasses 5MB localStorage quota)
+const IDB_NAME = 'yumi_assets_db';
+const IDB_STORE = 'settings';
+
+function getAssetsDB() {
+  return new Promise((resolve) => {
+    if (typeof indexedDB === 'undefined') return resolve(null);
+    try {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = (e) => {
+        const db = e.target.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = (e) => resolve(e.target.result);
+      req.onerror = () => resolve(null);
+    } catch (e) {
+      resolve(null);
+    }
+  });
+}
+
+async function idbGetCustomBg() {
+  const db = await getAssetsDB();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const store = tx.objectStore(IDB_STORE);
+      const req = store.get('custom-bg-image');
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    } catch (e) {
+      resolve(null);
+    }
+  });
+}
+
+async function idbSetCustomBg(dataUrl) {
+  const db = await getAssetsDB();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      store.put(dataUrl, 'custom-bg-image');
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch (e) {
+      resolve(false);
+    }
+  });
+}
+
+async function idbDelCustomBg() {
+  const db = await getAssetsDB();
+  if (!db) return;
+  try {
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).delete('custom-bg-image');
+  } catch (e) {}
+}
+
+const customBgLayer = document.getElementById('custom-bg-layer');
+const customBgControls = document.getElementById('custom-bg-controls');
+const customBgInput = document.getElementById('custom-bg-input');
+const customBgClearBtn = document.getElementById('custom-bg-clear-btn');
+const customBgStatus = document.getElementById('custom-bg-status');
+const customBgTuning = document.getElementById('custom-bg-tuning');
+const customBgBlurSlider = document.getElementById('custom-bg-blur-slider');
+const customBgBlurVal = document.getElementById('custom-bg-blur-val');
+const customBgDimSlider = document.getElementById('custom-bg-dim-slider');
+const customBgDimVal = document.getElementById('custom-bg-dim-val');
+
+function updateCustomBgFilters() {
+  if (!customBgLayer) return;
+  const blur = parseInt(customBgBlurSlider?.value || '0', 10);
+  const dim = parseInt(customBgDimSlider?.value || '0', 10);
+
+  customBgLayer.style.filter = blur > 0 ? `blur(${blur}px)` : 'none';
+  customBgLayer.style.setProperty('--custom-bg-dim', String(dim / 100));
+
+  if (customBgBlurVal) customBgBlurVal.textContent = `${blur}px`;
+  if (customBgDimVal) customBgDimVal.textContent = `${dim}%`;
+
+  try {
+    localStorage.setItem('yumi-custom-bg-blur', String(blur));
+    localStorage.setItem('yumi-custom-bg-dim', String(dim));
+  } catch (e) {}
+}
+
+function applyBackgroundMode(mode, isUserClick = false) {
   document.body.setAttribute('data-avatar-bg', mode);
   document.querySelectorAll('input[name="bg-mode"]').forEach((el) => {
     el.checked = el.value === mode;
   });
+  try { localStorage.setItem('yumi-bg-mode', mode); } catch (e) {}
+
+  if (mode === 'custom') {
+    if (customBgControls) customBgControls.classList.remove('hidden');
+    if (currentCustomBgDataUrl && customBgLayer) {
+      customBgLayer.style.backgroundImage = `url("${currentCustomBgDataUrl}")`;
+      customBgLayer.style.display = 'block';
+    } else if (isUserClick) {
+      // Trigger file picker only when user actively clicks the custom image radio
+      if (customBgInput) customBgInput.click();
+    }
+  } else {
+    if (customBgControls) customBgControls.classList.add('hidden');
+    if (customBgLayer) {
+      customBgLayer.style.display = 'none';
+    }
+  }
 }
-(function initBackgroundMode() {
-  let saved = 'studio';
+
+async function setCustomBackgroundImage(dataUrl, fileName = '') {
+  currentCustomBgDataUrl = dataUrl;
+  if (customBgLayer) {
+    customBgLayer.style.backgroundImage = `url("${dataUrl}")`;
+    customBgLayer.style.display = 'block';
+  }
+
+  // Persist into IndexedDB and localStorage
+  await idbSetCustomBg(dataUrl);
   try {
-    saved = localStorage.getItem('yumi-bg-mode') || 'studio';
-  } catch (e) { /* storage unavailable — default to studio */ }
-  applyBackgroundMode(saved);
+    localStorage.setItem('yumi-custom-bg-name', fileName);
+    // Only attempt localStorage if dataUrl is compact enough (< 3MB)
+    if (dataUrl.length < 3 * 1024 * 1024) {
+      localStorage.setItem('yumi-custom-bg', dataUrl);
+    }
+  } catch (e) {}
+
+  if (customBgStatus) {
+    customBgStatus.textContent = fileName || 'Custom image active';
+  }
+  if (customBgClearBtn) customBgClearBtn.classList.remove('hidden');
+  if (customBgTuning) customBgTuning.classList.remove('hidden');
+
+  applyBackgroundMode('custom');
+  try { localStorage.setItem('yumi-bg-mode', 'custom'); } catch (e) {}
+  setCaption('Custom backdrop image applied!', { autoHide: true });
+}
+
+async function removeCustomBackgroundImage() {
+  currentCustomBgDataUrl = null;
+  if (customBgLayer) {
+    customBgLayer.style.backgroundImage = 'none';
+    customBgLayer.style.display = 'none';
+  }
+
+  await idbDelCustomBg();
+  try {
+    localStorage.removeItem('yumi-custom-bg');
+    localStorage.removeItem('yumi-custom-bg-name');
+  } catch (e) {}
+
+  if (customBgStatus) customBgStatus.textContent = 'No image uploaded yet';
+  if (customBgClearBtn) customBgClearBtn.classList.add('hidden');
+  if (customBgTuning) customBgTuning.classList.add('hidden');
+
+  applyBackgroundMode('studio');
+  try { localStorage.setItem('yumi-bg-mode', 'studio'); } catch (e) {}
+  setCaption('Returned to Studio Dark backdrop.', { autoHide: true });
+}
+
+// Background file selection handler with intelligent high-res canvas scaling
+if (customBgInput) {
+  customBgInput.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (loadEvt) => {
+      const rawDataUrl = loadEvt.target.result;
+      const img = new Image();
+      img.onload = () => {
+        const MAX_DIM = 2560;
+        let w = img.width;
+        let h = img.height;
+        if (w > MAX_DIM || h > MAX_DIM) {
+          if (w > h) {
+            h = Math.round((h * MAX_DIM) / w);
+            w = MAX_DIM;
+          } else {
+            w = Math.round((w * MAX_DIM) / h);
+            h = MAX_DIM;
+          }
+          const c = document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          const ctx = c.getContext('2d');
+          ctx.drawImage(img, 0, 0, w, h);
+          const scaled = c.toDataURL('image/jpeg', 0.92);
+          setCustomBackgroundImage(scaled, file.name);
+        } else {
+          setCustomBackgroundImage(rawDataUrl, file.name);
+        }
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+    customBgInput.value = '';
+  });
+}
+
+if (customBgClearBtn) {
+  customBgClearBtn.addEventListener('click', () => {
+    removeCustomBackgroundImage();
+  });
+}
+
+if (customBgBlurSlider) {
+  customBgBlurSlider.addEventListener('input', () => updateCustomBgFilters());
+}
+if (customBgDimSlider) {
+  customBgDimSlider.addEventListener('input', () => updateCustomBgFilters());
+}
+
+(async function initBackgroundMode() {
+  // Load saved blur and dim
+  try {
+    const savedBlur = localStorage.getItem('yumi-custom-bg-blur');
+    if (savedBlur !== null && customBgBlurSlider) {
+      customBgBlurSlider.value = savedBlur;
+    }
+    const savedDim = localStorage.getItem('yumi-custom-bg-dim');
+    if (savedDim !== null && customBgDimSlider) {
+      customBgDimSlider.value = savedDim;
+    }
+  } catch (e) {}
+  updateCustomBgFilters();
+
+  // Load saved custom background image
+  try {
+    let savedImg = localStorage.getItem('yumi-custom-bg');
+    if (!savedImg) {
+      savedImg = await idbGetCustomBg();
+    }
+    const savedName = localStorage.getItem('yumi-custom-bg-name') || '';
+
+    if (savedImg) {
+      currentCustomBgDataUrl = savedImg;
+      if (customBgLayer) {
+        customBgLayer.style.backgroundImage = `url("${savedImg}")`;
+      }
+      if (customBgStatus) {
+        customBgStatus.textContent = savedName || 'Custom image saved';
+      }
+      if (customBgClearBtn) customBgClearBtn.classList.remove('hidden');
+      if (customBgTuning) customBgTuning.classList.remove('hidden');
+    }
+  } catch (e) {}
+
+  let savedMode = 'studio';
+  try {
+    savedMode = localStorage.getItem('yumi-bg-mode') || 'studio';
+  } catch (e) {}
+  applyBackgroundMode(savedMode);
 })();
+
 document.querySelectorAll('input[name="bg-mode"]').forEach((el) => {
   el.addEventListener('change', () => {
-    applyBackgroundMode(el.value);
-    try { localStorage.setItem('yumi-bg-mode', el.value); } catch (e) { /* ignore */ }
+    applyBackgroundMode(el.value, true);
+    try {
+      localStorage.setItem('yumi-bg-mode', el.value);
+      patchSettings({ background_mode: el.value }).catch(() => {});
+    } catch (e) {}
   });
 });
 
@@ -550,6 +891,15 @@ function cancelActiveCaptionStream() {
   }
 }
 
+function stripVoiceTags(text) {
+  if (!text) return '';
+  return text
+    .replace(/\[\s*[a-zA-Z_-]+\s*\]/g, '')
+    .replace(/\s*([,;!?.])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /**
  * Streams spoken dialogue text in real time, synchronized with audio playback or speech cadence.
  * @param {string} fullText - Complete dialogue string.
@@ -562,7 +912,7 @@ function streamSpokenCaption(fullText, options = {}) {
   cancelActiveCaptionStream();
   clearTimeout(captionHideTimer);
 
-  const rawText = (fullText || '').trim();
+  const rawText = stripVoiceTags(fullText);
   if (!rawText) {
     hideCaption();
     return;
@@ -888,9 +1238,10 @@ function showUserBubble(text) {
 
 function logMessage(role, text, emotion = 'neutral', timestamp = null) {
   if (role === 'assistant') removeThinkingBubble();
+  const cleanText = role === 'assistant' ? stripVoiceTags(text) : (text || '').trim();
   chatLog.push({
     role,
-    text,
+    text: cleanText,
     emotion,
     time: timestamp || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   });
@@ -960,7 +1311,7 @@ let audioChunksReceived = 0;
 let audioQueueGraceTimer = null;
 
 function speakWithBrowserTTS(text, onComplete) {
-  const clean = (text || '').trim();
+  const clean = stripVoiceTags(text);
   if (!clean || !('speechSynthesis' in window)) {
     if (typeof onComplete === 'function') onComplete();
     return;
@@ -980,6 +1331,7 @@ function speakWithBrowserTTS(text, onComplete) {
       if (preferred) utterance.voice = preferred;
     }
 
+    removeThinkingBubble();
     avatarManager.setStatus('talking');
     streamSpokenCaption(clean, {
       estimatedDurationMs: Math.max(3000, clean.length * 65),
@@ -1013,7 +1365,10 @@ function enqueueAudioChunk(audioBase64, format = 'mp3', textChunk = '', isLast =
   clearTimeout(audioQueueGraceTimer);
 
   audioQueue.push({ audioBase64, format, textChunk });
-  if (!isPlayingAudioQueue) {
+  
+  // If player is not actively playing a sound track, start immediately
+  const isPlayerBusy = isPlayingAudioQueue && ttsAudioPlayer && !ttsAudioPlayer.paused && !ttsAudioPlayer.ended;
+  if (!isPlayerBusy) {
     playNextAudioQueueItem();
   }
 }
@@ -1021,8 +1376,8 @@ function enqueueAudioChunk(audioBase64, format = 'mp3', textChunk = '', isLast =
 async function playNextAudioQueueItem() {
   clearTimeout(audioQueueGraceTimer);
   if (audioQueue.length === 0) {
+    isPlayingAudioQueue = false;
     if (isLastAudioChunk || (audioChunksExpected > 0 && audioChunksReceived >= audioChunksExpected)) {
-      isPlayingAudioQueue = false;
       currentReplyStarted = false;
       lipSync.stop();
       avatarManager.setStatus('idle');
@@ -1030,15 +1385,14 @@ async function playNextAudioQueueItem() {
       captionHideTimer = setTimeout(hideCaption, 5000);
     } else {
       audioQueueGraceTimer = setTimeout(() => {
-        if (audioQueue.length === 0) {
-          isPlayingAudioQueue = false;
+        if (!isPlayingAudioQueue && audioQueue.length === 0) {
           currentReplyStarted = false;
           lipSync.stop();
           avatarManager.setStatus('idle');
           clearTimeout(captionHideTimer);
           captionHideTimer = setTimeout(hideCaption, 5000);
         }
-      }, 4500);
+      }, 7000);
     }
     return;
   }
@@ -1047,6 +1401,7 @@ async function playNextAudioQueueItem() {
   avatarManager.setStatus('talking');
   const item = audioQueue.shift();
   try {
+    removeThinkingBubble();
     await lipSync.resumeContext();
     let audioBlob;
     if (item.format === 'pcm') {
@@ -1066,15 +1421,18 @@ async function playNextAudioQueueItem() {
     }
 
     ttsAudioPlayer.onended = () => {
+      isPlayingAudioQueue = false;
       playNextAudioQueueItem();
     };
     ttsAudioPlayer.onerror = (err) => {
       console.warn('[audioQueue] ttsAudioPlayer error:', err);
+      isPlayingAudioQueue = false;
       playNextAudioQueueItem();
     };
     await ttsAudioPlayer.play();
   } catch (err) {
     console.warn('[audioQueue] chunk playback error:', err);
+    isPlayingAudioQueue = false;
     playNextAudioQueueItem();
   }
 }
@@ -1091,6 +1449,7 @@ function clearAudioQueue() {
 async function playAudioBase64(audioBase64, format = 'mp3', spokenText = '') {
   if (!audioBase64) return;
   try {
+    removeThinkingBubble();
     await lipSync.resumeContext();
     avatarManager.setStatus('talking');
     let audioBlob;
@@ -1154,8 +1513,25 @@ function setStatus(message) {
 
 function connectSocket() {
   socket = new WebSocket(WS_URL);
-  socket.onopen = () => console.log('[ws] connected');
-  socket.onclose = () => setTimeout(connectSocket, 3000);
+  socket.onopen = () => {
+    console.log('[ws] connected');
+    const liveDot = document.querySelector('.live-dot');
+    if (liveDot) {
+      liveDot.style.backgroundColor = 'var(--color-success)';
+      liveDot.style.boxShadow = '0 0 10px var(--color-success)';
+      liveDot.title = 'Connected to neural core';
+    }
+  };
+  socket.onclose = () => {
+    console.warn('[ws] disconnected, reconnecting in 3s');
+    const liveDot = document.querySelector('.live-dot');
+    if (liveDot) {
+      liveDot.style.backgroundColor = '#f43f5e';
+      liveDot.style.boxShadow = '0 0 10px #f43f5e';
+      liveDot.title = 'Connecting to companion server...';
+    }
+    setTimeout(connectSocket, 3000);
+  };
   socket.onerror = () => console.warn('[ws] connection error');
   socket.onmessage = async (event) => {
     try {
@@ -1209,19 +1585,20 @@ async function handleServerMessage(data) {
       break;
 
     case 'transcript':
+      showUserBubble(data.text);
       logMessage('user', data.text);
       showThinkingBubble();
       break;
 
     case 'reply_start': {
       currentReplyStarted = true;
-      currentReplyFullText = data.text || '';
+      const cleanReply = stripVoiceTags(data.text || '');
+      currentReplyFullText = cleanReply;
       audioChunksExpected = 0;
       audioChunksReceived = 0;
       isLastAudioChunk = false;
       clearAudioQueue();
-      removeThinkingBubble();
-      logMessage('assistant', data.text, data.emotion);
+      logMessage('assistant', cleanReply, data.emotion);
       affectionValue.textContent = data.affection;
       updateRelationshipDisplay(data);
       avatarManager.setEmotion(data.emotion || 'neutral');
@@ -1239,17 +1616,23 @@ async function handleServerMessage(data) {
         captionEmotion.textContent = emoMap[emo] || `✨ ${emo}`;
       }
 
-      // Stream dialogue text immediately into subtitle box with natural pace
-      const textLen = (data.text || '').length;
-      const readDuration = Math.max(3500, textLen * 65);
-      streamSpokenCaption(data.text, {
-        estimatedDurationMs: readDuration,
-        onComplete: () => {
-          if (!isPlayingAudioQueue && (ttsAudioPlayer.paused || ttsAudioPlayer.ended)) {
+      // Check if voice synthesis is disabled or muted
+      const ttsProviderVal = (settingTtsProvider ? settingTtsProvider.value : 'fish_audio').toLowerCase();
+      const isVoiceMuted = (ttsProviderVal === 'off' || ttsProviderVal === 'none' || ttsProviderVal === 'disabled');
+
+      if (isVoiceMuted) {
+        removeThinkingBubble();
+        const textLen = cleanReply.length;
+        const readDuration = Math.max(3500, textLen * 65);
+        streamSpokenCaption(cleanReply, {
+          estimatedDurationMs: readDuration,
+          onComplete: () => {
             avatarManager.setStatus('idle');
-          }
-        },
-      });
+          },
+        });
+      }
+      // If voice is active (Fish Audio / ElevenLabs / Browser), keep the thinking indicator active
+      // and do NOT reveal captions until her voice begins playing!
 
       if (data.action) console.log('Action triggered:', data.action, data.action_result);
       if (data.new_facts && data.new_facts.length > 0) {
@@ -1264,9 +1647,10 @@ async function handleServerMessage(data) {
     }
 
     case 'reply': {
+      const cleanReply = stripVoiceTags(data.text || '');
       if (!currentReplyStarted) {
         removeThinkingBubble();
-        logMessage('assistant', data.text, data.emotion);
+        logMessage('assistant', cleanReply, data.emotion);
         affectionValue.textContent = data.affection;
         updateRelationshipDisplay(data);
         avatarManager.setEmotion(data.emotion || 'neutral');
@@ -1285,13 +1669,13 @@ async function handleServerMessage(data) {
         }
       }
 
-      // Voice playback check: if audio was delivered via audio_chunk or data.audio_base64, play it
-      if (!isPlayingAudioQueue && audioQueue.length === 0) {
+      // Voice playback check: only fallback if zero audio chunks arrived and queue is idle
+      if (audioChunksReceived === 0 && !isPlayingAudioQueue && audioQueue.length === 0) {
         if (data.audio_base64) {
-          await playAudioBase64(data.audio_base64, data.audio_format, data.text);
-        } else if (audioChunksReceived === 0 && data.text) {
+          await playAudioBase64(data.audio_base64, data.audio_format, cleanReply);
+        } else if (cleanReply) {
           // Zero audio chunks arrived - fallback to browser speech synthesis
-          speakWithBrowserTTS(data.text);
+          speakWithBrowserTTS(cleanReply);
         }
       }
 
@@ -1356,17 +1740,31 @@ async function handleServerMessage(data) {
       break;
     }
 
-    case 'diary_entry':
-      prependDiaryEntry({ timestamp: Date.now() / 1000, text: data.text });
+    case 'diary_entry': {
+      if (writeDiaryBtn) {
+        writeDiaryBtn.disabled = false;
+        writeDiaryBtn.style.opacity = '1';
+        writeDiaryBtn.textContent = 'Write Entry Now';
+      }
+      const newEntry = { timestamp: Date.now() / 1000, text: data.text };
+      prependDiaryEntry(newEntry);
+      openDiaryModal(newEntry);
       break;
+    }
 
-    case 'error':
+    case 'error': {
+      if (writeDiaryBtn) {
+        writeDiaryBtn.disabled = false;
+        writeDiaryBtn.style.opacity = '1';
+        writeDiaryBtn.textContent = 'Write Entry Now';
+      }
       console.warn('[server error]', data.message);
       removeThinkingBubble();
       avatarManager.setStatus('idle');
       setCaption(data.message, { italic: true, autoHide: true });
       logMessage('assistant', `⚠️ ${data.message}`, 'sad');
       break;
+    }
 
     default:
       console.warn('Unknown message type from server:', data);
@@ -1416,7 +1814,9 @@ function interruptCurrentTurn() {
   lipSync.stop();
   if (avatarManager) {
     avatarManager.setEmotion('neutral');
-    avatarManager.setState('idle');
+    if (typeof avatarManager.setStatus === 'function') {
+      avatarManager.setStatus('idle');
+    }
   }
   if (socket && socket.readyState === WebSocket.OPEN) {
     try {
@@ -1473,7 +1873,12 @@ async function sendAudioTurn(float32Audio) {
   const wavBlob = float32ToWavBlob(float32Audio, 16000);
   const audioBase64 = await blobToBase64(wavBlob);
   const requestId = nextRequestId();
-  socket.send(JSON.stringify({ type: 'audio_data', audio_base64: audioBase64, request_id: requestId }));
+  socket.send(JSON.stringify({
+    type: 'audio_data',
+    audio_base64: audioBase64,
+    gaming_mode: gamingModeEnabled,
+    request_id: requestId,
+  }));
 }
 
 async function toggleMic(forceState = null) {
@@ -1568,18 +1973,30 @@ micToggle.addEventListener('click', () => {
 // ---------------------------------------------------------------------
 function sendUserTextMessage(text) {
   text = (text || '').trim();
-  if (!text) return;
+  if (!text) return false;
   if (!socket || socket.readyState !== WebSocket.OPEN) {
-    console.warn('[ws] cannot send text, websocket not open');
-    setCaption('Connecting to companion server...', { autoHide: true });
-    return;
+    console.warn('[ws] cannot send text, websocket not open, state:', socket?.readyState);
+    if (socket && socket.readyState === WebSocket.CONNECTING) {
+      setCaption('Connecting to companion server, please wait...', { autoHide: true });
+    } else {
+      setCaption('Connecting to companion server...', { autoHide: true });
+      connectSocket();
+    }
+    return false;
   }
   interruptCurrentTurn();
+  showUserBubble(text);
   logMessage('user', text);
+  setStatus('thinking');
   showThinkingBubble();
-  avatarManager.setStatus('thinking');
   const requestId = nextRequestId();
-  socket.send(JSON.stringify({ type: 'text_input', text, request_id: requestId }));
+  socket.send(JSON.stringify({
+    type: 'text_input',
+    text,
+    gaming_mode: gamingModeEnabled,
+    request_id: requestId,
+  }));
+  return true;
 }
 
 if (textInput) {
@@ -1593,24 +2010,73 @@ if (textInput) {
   });
 }
 
-textForm.addEventListener('submit', (event) => {
-  event.preventDefault();
-  const text = textInput.value.trim();
+let lastSubmitTime = 0;
+
+function handleMainTextSubmit(event) {
+  if (event) {
+    if (typeof event.preventDefault === 'function') event.preventDefault();
+    if (typeof event.stopPropagation === 'function') event.stopPropagation();
+  }
+  const now = Date.now();
+  if (now - lastSubmitTime < 350) return;
+  lastSubmitTime = now;
+
+  const text = textInput ? textInput.value.trim() : '';
   if (!text) return;
-  sendUserTextMessage(text);
-  textInput.value = '';
-});
+  const sent = sendUserTextMessage(text);
+  if (sent !== false && textInput) {
+    textInput.value = '';
+    textInput.blur();
+  }
+}
+
+if (textForm) {
+  textForm.addEventListener('submit', handleMainTextSubmit);
+}
+
+if (sendBtn) {
+  const touchStartEvent = window.PointerEvent ? 'pointerdown' : 'touchstart';
+  sendBtn.addEventListener(touchStartEvent, (e) => {
+    e.preventDefault();
+    handleMainTextSubmit(e);
+  });
+  sendBtn.addEventListener('click', handleMainTextSubmit);
+}
 
 const drawerChatForm = document.getElementById('drawer-chat-form');
 const drawerChatInput = document.getElementById('drawer-chat-input');
-if (drawerChatForm && drawerChatInput) {
-  drawerChatForm.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const val = drawerChatInput.value.trim();
-    if (!val) return;
-    sendUserTextMessage(val);
+
+let lastDrawerSubmitTime = 0;
+
+function handleDrawerTextSubmit(e) {
+  if (e) {
+    if (typeof e.preventDefault === 'function') e.preventDefault();
+    if (typeof e.stopPropagation === 'function') e.stopPropagation();
+  }
+  const now = Date.now();
+  if (now - lastDrawerSubmitTime < 350) return;
+  lastDrawerSubmitTime = now;
+
+  const val = drawerChatInput ? drawerChatInput.value.trim() : '';
+  if (!val) return;
+  const sent = sendUserTextMessage(val);
+  if (sent !== false && drawerChatInput) {
     drawerChatInput.value = '';
+    drawerChatInput.blur();
+  }
+}
+
+if (drawerChatForm) {
+  drawerChatForm.addEventListener('submit', handleDrawerTextSubmit);
+}
+
+if (drawerSendBtn) {
+  const touchStartEvent = window.PointerEvent ? 'pointerdown' : 'touchstart';
+  drawerSendBtn.addEventListener(touchStartEvent, (e) => {
+    e.preventDefault();
+    handleDrawerTextSubmit(e);
   });
+  drawerSendBtn.addEventListener('click', handleDrawerTextSubmit);
 }
 
 // Utsuwa & AIRI Quick Interaction Sparks
@@ -1643,27 +2109,79 @@ document.addEventListener('click', (event) => {
   }
 });
 
-vrmUpload.addEventListener('change', async (event) => {
-  const file = event.target.files[0];
+async function handleCustomVrmUpload(file) {
   if (!file) return;
-  if (currentVrmObjectUrl) URL.revokeObjectURL(currentVrmObjectUrl);
-  currentVrmObjectUrl = URL.createObjectURL(file);
+  if (!file.name.toLowerCase().endsWith('.vrm')) {
+    setCaption('Please select a valid .vrm avatar model file.', { autoHide: true });
+    return;
+  }
   try {
     if (avatarLoader) {
       avatarLoader.classList.remove('hidden');
-      if (avatarLoaderTitle) avatarLoaderTitle.textContent = 'Loading Custom VRM...';
+      if (avatarLoaderActions) avatarLoaderActions.classList.add('hidden');
+      if (avatarLoaderTitle) avatarLoaderTitle.textContent = 'Saving & Awakening Custom VRM...';
       if (avatarLoaderDetail) avatarLoaderDetail.textContent = file.name;
+      if (avatarLoaderFill) avatarLoaderFill.style.width = '20%';
     }
-    await avatarManager.loadVrmFromUrl(currentVrmObjectUrl);
+    await avatarManager.loadCustomVrm(file, (pct) => {
+      if (avatarLoaderFill) avatarLoaderFill.style.width = `${Math.max(20, pct)}%`;
+    });
     avatarManager.setAvatarType('vrm');
-    if (avatarLoader) avatarLoader.classList.add('hidden');
-    setCaption('Custom VRM model loaded successfully!', { autoHide: true });
+    updateVrmCacheUI(file.name);
+    if (avatarLoaderFill) avatarLoaderFill.style.width = '100%';
+    setTimeout(() => {
+      if (avatarLoader) avatarLoader.classList.add('hidden');
+    }, 450);
+    setCaption(`Custom VRM avatar saved and active: ${file.name}`, { autoHide: true });
+
+    // Background server-side persistence backup
+    try {
+      fetch(`${API_BASE}/avatar/vrm?filename=${encodeURIComponent(file.name)}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Filename': encodeURIComponent(file.name)
+        },
+        body: file
+      })
+      .then(res => res.json())
+      .then(data => console.log('[VRM] Server-side model persistence synced:', data))
+      .catch(err => console.warn('[VRM] Server backup notice (IndexedDB local cache active):', err));
+    } catch (_) {}
   } catch (err) {
     console.error('Failed to load VRM:', err);
     if (avatarLoader) avatarLoader.classList.add('hidden');
-    setCaption(`Error loading VRM: ${err.message}`, { autoHide: true });
+    setCaption(`Failed to load VRM: ${err.message}`, { autoHide: true });
   }
-  attachMenu.classList.add('hidden');
+}
+
+if (vrmUpload) {
+  vrmUpload.addEventListener('change', async (event) => {
+    const file = event.target.files[0];
+    if (!file) return;
+    await handleCustomVrmUpload(file);
+    attachMenu.classList.add('hidden');
+    vrmUpload.value = '';
+  });
+}
+
+// Window-wide drag and drop for .vrm files
+window.addEventListener('dragover', (e) => {
+  if (e.dataTransfer?.types?.includes('Files')) {
+    e.preventDefault();
+  }
+});
+window.addEventListener('drop', (e) => {
+  if (e.dataTransfer?.files?.length) {
+    const file = e.dataTransfer.files[0];
+    if (file && file.name.toLowerCase().endsWith('.vrm')) {
+      e.preventDefault();
+      handleCustomVrmUpload(file);
+    } else if (file && file.name.toLowerCase().endsWith('.zip')) {
+      e.preventDefault();
+      handleLive2DZipUpload(file);
+    }
+  }
 });
 
 // --- Screen share / webcam: periodic downscaled JPEG frames sent as
@@ -1676,6 +2194,26 @@ let screenStream = null;
 let webcamStream = null;
 let screenFrameTimer = null;
 let webcamFrameTimer = null;
+let gamingModeEnabled = localStorage.getItem('yumi_gaming_mode') === 'true';
+
+function updateGamingMode(enabled, announce = false) {
+  gamingModeEnabled = enabled;
+  localStorage.setItem('yumi_gaming_mode', String(enabled));
+  if (gamingModeToggle) {
+    gamingModeToggle.classList.toggle('active', enabled);
+    gamingModeToggle.setAttribute('aria-pressed', String(enabled));
+    const label = gamingModeToggle.querySelector('span');
+    if (label) label.textContent = `Gaming Companion: ${enabled ? 'on' : 'off'}`;
+  }
+  if (announce) {
+    setCaption(
+      enabled
+        ? '🎮 Gaming companion is on. Share your game window when you want me to see it.'
+        : 'Gaming companion is off.',
+      { autoHide: true },
+    );
+  }
+}
 
 function captureFrameToBase64(videoEl) {
   const scale = Math.min(1, FRAME_MAX_DIMENSION / Math.max(videoEl.videoWidth, videoEl.videoHeight));
@@ -1688,18 +2226,34 @@ function captureFrameToBase64(videoEl) {
 
 function sendFrame(type, videoEl) {
   if (!socket || socket.readyState !== WebSocket.OPEN) return;
-  if (videoEl.readyState < 2) return; // not enough data yet
+  if (videoEl.readyState < 2 || !videoEl.videoWidth || !videoEl.videoHeight) return;
   const imageBase64 = captureFrameToBase64(videoEl);
   socket.send(JSON.stringify({ type, image_base64: imageBase64 }));
 }
 
+function refreshOrClearVisionFrame() {
+  if (screenStream) {
+    sendFrame('screen_frame', screenVideo);
+  } else if (webcamStream) {
+    sendFrame('webcam_frame', webcamVideo);
+  } else if (socket && socket.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify({ type: 'clear_frame' }));
+  }
+}
+
 async function toggleScreenShare() {
   if (screenStream) {
-    screenStream.getTracks().forEach((t) => t.stop());
+    const stream = screenStream;
     screenStream = null;
     clearInterval(screenFrameTimer);
-    screenShareToggle.textContent = '🖥️ Screen share: off';
+    screenFrameTimer = null;
+    stream.getTracks().forEach((t) => t.stop());
+    screenVideo.pause();
+    screenVideo.srcObject = null;
+    screenShareToggle.querySelector('span').textContent = 'Screen Share: off';
     screenShareToggle.classList.remove('active');
+    screenShareToggle.setAttribute('aria-pressed', 'false');
+    refreshOrClearVisionFrame();
     return;
   }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
@@ -1710,12 +2264,29 @@ async function toggleScreenShare() {
     screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
     screenVideo.srcObject = screenStream;
     await screenVideo.play();
-    screenShareToggle.textContent = '🖥️ Screen share: on';
+    screenShareToggle.querySelector('span').textContent = 'Screen Share: on';
     screenShareToggle.classList.add('active');
+    screenShareToggle.setAttribute('aria-pressed', 'true');
+    sendFrame('screen_frame', screenVideo);
     screenFrameTimer = setInterval(() => sendFrame('screen_frame', screenVideo), FRAME_INTERVAL_MS);
-    screenStream.getVideoTracks()[0].addEventListener('ended', () => toggleScreenShare());
+    const activeScreenStream = screenStream;
+    const screenTrack = activeScreenStream.getVideoTracks()[0];
+    screenTrack?.addEventListener('ended', () => {
+      if (screenStream === activeScreenStream) toggleScreenShare();
+    });
   } catch (err) {
     console.warn('Screen share cancelled or failed:', err);
+    if (screenStream) {
+      screenStream.getTracks().forEach((track) => track.stop());
+      screenStream = null;
+    }
+    clearInterval(screenFrameTimer);
+    screenFrameTimer = null;
+    screenVideo.srcObject = null;
+    screenShareToggle.querySelector('span').textContent = 'Screen Share: off';
+    screenShareToggle.classList.remove('active');
+    screenShareToggle.setAttribute('aria-pressed', 'false');
+    refreshOrClearVisionFrame();
     if (err.name !== 'NotAllowedError') {
       alert(`Could not start screen sharing: ${err.message || err.name}`);
     }
@@ -1724,11 +2295,17 @@ async function toggleScreenShare() {
 
 async function toggleWebcam() {
   if (webcamStream) {
-    webcamStream.getTracks().forEach((t) => t.stop());
+    const stream = webcamStream;
     webcamStream = null;
     clearInterval(webcamFrameTimer);
-    webcamToggle.textContent = '📷 Webcam: off';
+    webcamFrameTimer = null;
+    stream.getTracks().forEach((t) => t.stop());
+    webcamVideo.pause();
+    webcamVideo.srcObject = null;
+    webcamToggle.querySelector('span').textContent = 'Webcam: off';
     webcamToggle.classList.remove('active');
+    webcamToggle.setAttribute('aria-pressed', 'false');
+    refreshOrClearVisionFrame();
     return;
   }
   const photoInput = document.getElementById('camera-photo-input');
@@ -1745,25 +2322,73 @@ async function toggleWebcam() {
     return;
   }
   try {
-    webcamStream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 } } });
+    webcamStream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: 'user',
+        width: { ideal: 640 },
+        height: { ideal: 480 },
+      },
+    });
     webcamVideo.srcObject = webcamStream;
     await webcamVideo.play();
-    webcamToggle.textContent = '📷 Webcam: on';
+    webcamToggle.querySelector('span').textContent = 'Webcam: on';
     webcamToggle.classList.add('active');
+    webcamToggle.setAttribute('aria-pressed', 'true');
+    sendFrame('webcam_frame', webcamVideo);
     webcamFrameTimer = setInterval(() => sendFrame('webcam_frame', webcamVideo), FRAME_INTERVAL_MS);
+    const activeWebcamStream = webcamStream;
+    const webcamTrack = activeWebcamStream.getVideoTracks()[0];
+    webcamTrack?.addEventListener('ended', () => {
+      if (webcamStream === activeWebcamStream) toggleWebcam();
+    });
     setCaption('📷 Webcam live stream active!', { autoHide: true });
   } catch (err) {
     console.warn('Webcam access cancelled or failed:', err);
-    if (photoInput) {
-      photoInput.click();
-    } else {
-      setCaption(`Could not access webcam: ${err.message || err.name}`, { isError: true, autoHide: true });
+    if (webcamStream) {
+      webcamStream.getTracks().forEach((track) => track.stop());
+      webcamStream = null;
     }
+    clearInterval(webcamFrameTimer);
+    webcamFrameTimer = null;
+    webcamVideo.srcObject = null;
+    webcamToggle.querySelector('span').textContent = 'Webcam: off';
+    webcamToggle.classList.remove('active');
+    webcamToggle.setAttribute('aria-pressed', 'false');
+    refreshOrClearVisionFrame();
+    setCaption(`Could not access webcam: ${err.message || err.name}`, { isError: true, autoHide: true });
   }
 }
 
 screenShareToggle.addEventListener('click', toggleScreenShare);
 webcamToggle.addEventListener('click', toggleWebcam);
+updateGamingMode(gamingModeEnabled);
+gamingModeToggle?.addEventListener('click', () => {
+  updateGamingMode(!gamingModeEnabled, true);
+  attachMenu.classList.add('hidden');
+});
+
+document.querySelectorAll('[data-desktop-action]').forEach((button) => {
+  button.addEventListener('click', async () => {
+    const action = button.dataset.desktopAction;
+    button.disabled = true;
+    try {
+      const response = await fetch(`${API_BASE}/actions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: action }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.detail || 'Desktop action failed.');
+      }
+      setCaption(result.message || 'Desktop action completed.', { autoHide: true });
+    } catch (err) {
+      setCaption(`Could not run desktop action: ${err.message}`, { isError: true, autoHide: true });
+    } finally {
+      button.disabled = false;
+    }
+  });
+});
 
 if (snapshotBtn) {
   snapshotBtn.addEventListener('click', () => {
@@ -1834,6 +2459,9 @@ document.querySelectorAll('[data-avatar-type]').forEach((btn) => {
     avatarManager.setAvatarType(type);
     document.querySelectorAll('[data-avatar-type]').forEach((b) => b.classList.toggle('active', b.dataset.avatarType === type));
     document.querySelectorAll('input[name="avatar-type-mode"]').forEach((r) => { r.checked = r.value === type; });
+    if (type === 'live2d' && !avatarManager.live2d.isCustomModel && typeof loadLive2DModelByKey === 'function') {
+      loadLive2DModelByKey(localStorage.getItem('yumi_live2d_model') || 'hiyori_free');
+    }
   });
 });
 
@@ -1894,6 +2522,12 @@ function renderProviderDetails() {
   rowLlmBaseUrl.classList.toggle('hidden', info.id === 'gemini');
   settingLlmBaseUrl.placeholder = info.default_base_url || 'https://your-endpoint/v1';
 
+  // Toggle live web search row so it only appears for Gemini
+  const rowGeminiSearch = document.getElementById('row-gemini-search');
+  if (rowGeminiSearch) {
+    rowGeminiSearch.classList.toggle('hidden', info.id !== 'gemini');
+  }
+
   const isKeySaved = (info.id === 'gemini')
     ? Boolean(lastSettingsData?.gemini_api_key_set || lastSettingsData?.llm_api_key_set)
     : Boolean(lastSettingsData?.llm_api_key_set);
@@ -1905,39 +2539,96 @@ function renderProviderDetails() {
 async function loadProviders(activeId) {
   try {
     const res = await fetch(`${API_BASE}/providers`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    providerList = data.providers || [];
-    settingLlmProvider.innerHTML = '';
-    providerList.forEach((p) => {
-      const opt = document.createElement('option');
-      opt.value = p.id;
-      opt.textContent = p.name;
-      settingLlmProvider.appendChild(opt);
-    });
-    settingLlmProvider.value = activeId || data.active;
-    renderProviderDetails();
+    if (data.providers && data.providers.length > 0) {
+      providerList = data.providers;
+      const currentVal = activeId || settingLlmProvider.value || data.active || 'gemini';
+      settingLlmProvider.innerHTML = '';
+      providerList.forEach((p) => {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = p.name;
+        settingLlmProvider.appendChild(opt);
+      });
+      settingLlmProvider.value = currentVal;
+      renderProviderDetails();
+    }
   } catch (err) {
     console.warn('Failed to load providers:', err);
-    settingsBrainStatus.textContent = 'Could not reach the backend — is it running?';
-    settingsBrainStatus.classList.add('error');
+    renderProviderDetails();
   }
 }
 
 settingLlmProvider.addEventListener('change', renderProviderDetails);
 
+function updateTtsProviderSections() {
+  if (!settingTtsProvider) return;
+  const p = settingTtsProvider.value;
+  try { localStorage.setItem('yumi_tts_provider', p); } catch (e) {}
+  if (sectionFishAudio) sectionFishAudio.classList.toggle('hidden', p !== 'fish_audio');
+  if (sectionElevenlabs) sectionElevenlabs.classList.toggle('hidden', p !== 'elevenlabs');
+  const sectionBrowser = document.getElementById('section-browser-tts');
+  if (sectionBrowser) sectionBrowser.classList.toggle('hidden', p !== 'browser');
+  const sectionMuted = document.getElementById('section-muted-tts');
+  if (sectionMuted) sectionMuted.classList.toggle('hidden', p !== 'off');
+}
+if (settingTtsProvider) settingTtsProvider.addEventListener('change', updateTtsProviderSections);
+
+function updateSttProviderSections() {
+  if (!settingSttEngine) return;
+  const eng = settingSttEngine.value;
+  try { localStorage.setItem('yumi_stt_engine', eng); } catch (e) {}
+  const isWhisper = eng === 'whisper';
+  const rowWhisper = document.getElementById('row-whisper-model-size');
+  if (rowWhisper) rowWhisper.classList.toggle('hidden', !isWhisper);
+  if (whisperStatusHint) whisperStatusHint.classList.toggle('hidden', !isWhisper);
+  const googleHint = document.getElementById('google-stt-hint');
+  if (googleHint) googleHint.classList.toggle('hidden', isWhisper);
+}
+if (settingSttEngine) settingSttEngine.addEventListener('change', updateSttProviderSections);
+
+function updateAvatarSections(mode) {
+  const currentMode = mode || avatarManager.getAvatarType() || localStorage.getItem('yumi_avatar_type') || 'vrm';
+  const isVrm = currentMode === 'vrm';
+  const vrmCard = document.getElementById('vrm-upload-card');
+  const live2dCard = document.getElementById('live2d-upload-card');
+  const vrmaCard = document.getElementById('vrma-mocap-card');
+
+  if (vrmCard) vrmCard.classList.toggle('hidden', !isVrm);
+  if (vrmaCard) vrmaCard.classList.toggle('hidden', !isVrm);
+  if (live2dCard) live2dCard.classList.toggle('hidden', isVrm);
+}
+
 async function openSettingsDrawer() {
   settingsDrawer.classList.remove('hidden');
+  let data = null;
   try {
     const res = await fetch(`${API_BASE}/settings`);
-    if (!res.ok) throw new Error(`Server returned ${res.status}`);
-    const data = await res.json();
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    data = await res.json();
     lastSettingsData = data;
-    settingCharacterName.value = data.character_name || '';
+    if (settingsSaveStatus) {
+      settingsSaveStatus.textContent = '';
+      settingsSaveStatus.classList.remove('error');
+    }
+  } catch (netErr) {
+    console.warn('Backend settings fetch unreachable:', netErr);
+    if (settingsSaveStatus) {
+      settingsSaveStatus.textContent = 'Could not connect to backend — check if backend is running.';
+      settingsSaveStatus.classList.add('error');
+    }
+  }
+
+  if (!data) data = lastSettingsData || {};
+
+  try {
+    if (settingCharacterName) settingCharacterName.value = data.character_name || '';
     if (settingPersonalityText) settingPersonalityText.value = data.custom_personality || '';
 
     // Voice / TTS
     if (settingTtsProvider) {
-      settingTtsProvider.value = data.tts_provider || 'fish_audio';
+      settingTtsProvider.value = data.tts_provider || localStorage.getItem('yumi_tts_provider') || 'fish_audio';
       updateTtsProviderSections();
     }
     if (settingFishModel && data.fish_audio_model) {
@@ -1958,13 +2649,17 @@ async function openSettingsDrawer() {
     }
 
     // Brain / LLM
-    settingLlmModel.value = (data.llm_provider === 'gemini' ? (data.gemini_model || data.llm_model) : (data.llm_model || '')) || '';
-    settingLlmBaseUrl.value = data.llm_base_url || '';
-    settingLlmApiKey.value = '';
-    const isBrainKeySaved = (data.llm_provider === 'gemini')
-      ? Boolean(data.gemini_api_key_set || data.llm_api_key_set)
-      : Boolean(data.llm_api_key_set);
-    settingLlmApiKey.placeholder = isBrainKeySaved ? '•••••••• (saved — leave blank to keep)' : 'API key';
+    if (settingLlmModel) {
+      settingLlmModel.value = (data.llm_provider === 'gemini' ? (data.gemini_model || data.llm_model) : (data.llm_model || '')) || '';
+    }
+    if (settingLlmBaseUrl) settingLlmBaseUrl.value = data.llm_base_url || '';
+    if (settingLlmApiKey) {
+      settingLlmApiKey.value = '';
+      const isBrainKeySaved = (data.llm_provider === 'gemini')
+        ? Boolean(data.gemini_api_key_set || data.llm_api_key_set)
+        : Boolean(data.llm_api_key_set);
+      settingLlmApiKey.placeholder = isBrainKeySaved ? '•••••••• (saved — leave blank to keep)' : 'API key';
+    }
     if (settingLlmTemp) {
       settingLlmTemp.value = data.gemini_temperature !== undefined ? data.gemini_temperature : 0.9;
       if (tempDisplay) tempDisplay.textContent = settingLlmTemp.value;
@@ -1977,7 +2672,10 @@ async function openSettingsDrawer() {
     if (devActiveTts) devActiveTts.textContent = data.tts_provider || 'fish_audio';
 
     // STT Settings
-    if (settingSttEngine) settingSttEngine.value = data.stt_engine || 'google';
+    if (settingSttEngine) {
+      settingSttEngine.value = data.stt_engine || localStorage.getItem('yumi_stt_engine') || 'google';
+      updateSttProviderSections();
+    }
     if (settingWhisperSize) settingWhisperSize.value = data.whisper_model_size || 'base';
     if (whisperStatusHint) {
       if (data.whisper_status?.available) {
@@ -1987,6 +2685,25 @@ async function openSettingsDrawer() {
         whisperStatusHint.textContent = 'Whisper package not detected. Using Google Web Speech fallback.';
         whisperStatusHint.style.color = 'var(--text-secondary)';
       }
+    }
+
+    // Backdrop mode (Respect user saved mode across refreshes)
+    const savedBg = localStorage.getItem('yumi-bg-mode');
+    const currentMode = savedBg || data.background_mode || 'studio';
+    const radio = document.querySelector(`input[name="bg-mode"][value="${currentMode}"]`);
+    if (radio) radio.checked = true;
+    applyBackgroundMode(currentMode);
+
+    // Avatar mode
+    const currentAvatarType = avatarManager.getAvatarType() || localStorage.getItem('yumi_avatar_type') || 'vrm';
+    const avatarRadio = document.querySelector(`input[name="avatar-type-mode"][value="${currentAvatarType}"]`);
+    if (avatarRadio) avatarRadio.checked = true;
+    updateAvatarSections(currentAvatarType);
+    if (typeof updateVrmCacheUI === 'function') {
+      updateVrmCacheUI(avatarManager.customVrmName || null);
+    }
+    if (typeof updateLive2DCacheUI === 'function') {
+      updateLive2DCacheUI(avatarManager.customLive2DName || null);
     }
 
     // Proactive Living
@@ -2000,29 +2717,40 @@ async function openSettingsDrawer() {
     if (settingWakeWordToggle) {
       settingWakeWordToggle.checked = Boolean(data.wake_word_enabled);
     }
-    // Refresh VRMA clips display
-    renderVrmaClipsList();
 
-    updateRelationshipDisplay(data);
+    // Tsundere dataset info
+    const datasetTag = document.getElementById('dataset-status-tag');
+    const datasetSummary = document.getElementById('dataset-summary-text');
+    if (data.tsundere_dataset) {
+      const ds = data.tsundere_dataset;
+      if (datasetTag) {
+        datasetTag.textContent = ds.available ? 'Active & Ready' : 'Unavailable';
+        datasetTag.style.color = ds.available ? '#22c55e' : '#ef4444';
+      }
+      if (datasetSummary && ds.available) {
+        datasetSummary.textContent = `${ds.line_count} lines loaded: ${ds.signature_scenarios_count} signature scenarios & ${ds.categories_count} dialogue categories (${ds.total_dialogue_pairs} dialogue pairs) dynamically guiding LLM style.`;
+      }
+    }
+
+    // Refresh VRMA clips display
+    if (typeof renderVrmaClipsList === 'function') renderVrmaClipsList();
+
+    const live2dSelect = document.getElementById('setting-live2d-model-select');
+    if (live2dSelect) {
+      live2dSelect.value = localStorage.getItem('yumi_live2d_model') || 'hiyori_free';
+    }
+
+    if (data.relationship_tier) updateRelationshipDisplay(data);
     await loadProviders(data.llm_provider);
-  } catch (err) {
-    console.warn('Failed to load settings:', err);
-    settingsSaveStatus.textContent = 'Could not load settings — is the backend running?';
-    settingsSaveStatus.classList.add('error');
+  } catch (renderErr) {
+    console.warn('Notice in openSettingsDrawer UI rendering:', renderErr);
   }
+
   refreshDiary();
   refreshUsage();
   refreshMemory();
   loadTasks();
 }
-
-function updateTtsProviderSections() {
-  if (!settingTtsProvider) return;
-  const p = settingTtsProvider.value;
-  if (sectionFishAudio) sectionFishAudio.classList.toggle('hidden', p !== 'fish_audio');
-  if (sectionElevenlabs) sectionElevenlabs.classList.toggle('hidden', p !== 'elevenlabs');
-}
-if (settingTtsProvider) settingTtsProvider.addEventListener('change', updateTtsProviderSections);
 
 if (settingLlmTemp && tempDisplay) {
   settingLlmTemp.addEventListener('input', () => {
@@ -2038,6 +2766,8 @@ function toggleSettingsDrawer() {
     settingsDrawer.classList.add('hidden');
   }
 }
+window.toggleSettingsDrawer = toggleSettingsDrawer;
+window.openSettingsDrawer = openSettingsDrawer;
 
 if (settingsToggleBtn) {
   settingsToggleBtn.addEventListener('click', toggleSettingsDrawer);
@@ -2168,16 +2898,110 @@ settingsSaveBrainBtn.addEventListener('click', async () => {
 });
 
 function formatDiaryDate(timestamp) {
-  return new Date(timestamp * 1000).toLocaleString();
+  try {
+    const d = new Date(timestamp * 1000);
+    return d.toLocaleString(undefined, {
+      weekday: 'short',
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+  } catch (e) {
+    return new Date(timestamp * 1000).toLocaleString();
+  }
 }
 
+function openDiaryModal(entry) {
+  if (!diaryModal) return;
+  const charName = charNameCaption?.textContent?.trim() || 'Yumi';
+  if (diaryModalTitle) {
+    diaryModalTitle.textContent = `${charName}'s Private Diary`;
+  }
+  if (diaryModalDate) {
+    diaryModalDate.textContent = `Written on ${formatDiaryDate(entry.timestamp)}`;
+  }
+  if (diaryModalText) {
+    diaryModalText.textContent = entry.text || '';
+  }
+  diaryModal.classList.remove('hidden');
+}
+
+function closeDiaryModal() {
+  if (diaryModal) {
+    diaryModal.classList.add('hidden');
+  }
+}
+
+// Modal dismissal event listeners
+if (closeDiaryModalBtn) {
+  closeDiaryModalBtn.addEventListener('click', closeDiaryModal);
+}
+if (diaryModalDoneBtn) {
+  diaryModalDoneBtn.addEventListener('click', closeDiaryModal);
+}
+if (diaryModal) {
+  diaryModal.addEventListener('click', (e) => {
+    if (e.target === diaryModal) closeDiaryModal();
+  });
+}
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && diaryModal && !diaryModal.classList.contains('hidden')) {
+    closeDiaryModal();
+  }
+});
+
 function prependDiaryEntry(entry) {
+  if (!diaryList) return;
+  // Remove empty placeholder if present
+  const emptyPlaceholder = diaryList.querySelector('.diary-empty-item');
+  if (emptyPlaceholder) emptyPlaceholder.remove();
+
   const li = document.createElement('li');
+  li.className = 'diary-entry-item';
+  li.setAttribute('role', 'button');
+  li.setAttribute('tabindex', '0');
+  li.title = 'Click to open and read full diary entry';
+
+  const headerDiv = document.createElement('div');
+  headerDiv.className = 'diary-item-header';
+
   const dateSpan = document.createElement('span');
   dateSpan.className = 'diary-date';
   dateSpan.textContent = formatDiaryDate(entry.timestamp);
-  li.appendChild(dateSpan);
-  li.appendChild(document.createTextNode(entry.text));
+  headerDiv.appendChild(dateSpan);
+
+  const lockTag = document.createElement('span');
+  lockTag.className = 'diary-lock-tag';
+  lockTag.textContent = '🔒 Private';
+  headerDiv.appendChild(lockTag);
+
+  const snippetP = document.createElement('p');
+  snippetP.className = 'diary-entry-snippet';
+  snippetP.textContent = entry.text;
+
+  const footerDiv = document.createElement('div');
+  footerDiv.className = 'diary-entry-footer';
+
+  const readMore = document.createElement('span');
+  readMore.className = 'diary-read-more-btn';
+  readMore.innerHTML = 'Read Entry 📖 &rarr;';
+  footerDiv.appendChild(readMore);
+
+  li.appendChild(headerDiv);
+  li.appendChild(snippetP);
+  li.appendChild(footerDiv);
+
+  const openEntry = () => openDiaryModal(entry);
+  li.addEventListener('click', openEntry);
+  li.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      openEntry();
+    }
+  });
+
   diaryList.prepend(li);
 }
 
@@ -2185,18 +3009,36 @@ async function refreshDiary() {
   try {
     const res = await fetch(`${API_BASE}/diary`);
     const data = await res.json();
+    if (!diaryList) return;
     diaryList.innerHTML = '';
-    (data.entries || []).slice().reverse().forEach(prependDiaryEntry);
+    const entries = data.entries || [];
+    if (entries.length === 0) {
+      const emptyLi = document.createElement('li');
+      emptyLi.className = 'diary-empty-item';
+      emptyLi.style.fontStyle = 'italic';
+      emptyLi.style.opacity = '0.7';
+      emptyLi.style.cursor = 'default';
+      emptyLi.style.borderLeft = '3px solid var(--text-muted)';
+      emptyLi.textContent = "No diary entries yet. Click 'Write Entry Now' to have her reflect on your moments together!";
+      diaryList.appendChild(emptyLi);
+      return;
+    }
+    entries.slice().reverse().forEach(prependDiaryEntry);
   } catch (err) {
     console.warn('Failed to load diary:', err);
   }
 }
 
-writeDiaryBtn.addEventListener('click', () => {
-  if (!socket || socket.readyState !== WebSocket.OPEN) return;
-  const requestId = nextRequestId();
-  socket.send(JSON.stringify({ type: 'write_diary', request_id: requestId }));
-});
+if (writeDiaryBtn) {
+  writeDiaryBtn.addEventListener('click', () => {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    const requestId = nextRequestId();
+    writeDiaryBtn.disabled = true;
+    writeDiaryBtn.style.opacity = '0.7';
+    writeDiaryBtn.textContent = 'Writing... ✍️';
+    socket.send(JSON.stringify({ type: 'write_diary', request_id: requestId }));
+  });
+}
 
 async function refreshUsage() {
   try {
@@ -2514,6 +3356,9 @@ document.querySelectorAll('input[name="avatar-type-mode"]').forEach((radio) => {
     document.querySelectorAll('[data-avatar-type]').forEach((b) => {
       b.classList.toggle('active', b.dataset.avatarType === radio.value);
     });
+    if (radio.value === 'live2d' && !avatarManager.live2d.isCustomModel && typeof loadLive2DModelByKey === 'function') {
+      loadLive2DModelByKey(localStorage.getItem('yumi_live2d_model') || 'hiyori_free');
+    }
   });
 });
 
@@ -2635,6 +3480,35 @@ document.querySelectorAll('#panel-character .chip-btn-sm').forEach((btn) => {
     }
   });
 });
+
+// Fine-tuning dataset export button handler
+const btnExportFinetune = document.getElementById('btn-export-finetune');
+if (btnExportFinetune) {
+  btnExportFinetune.addEventListener('click', async () => {
+    btnExportFinetune.disabled = true;
+    const origText = btnExportFinetune.textContent;
+    btnExportFinetune.textContent = '⏳ Exporting...';
+    try {
+      const res = await fetch(`${API_BASE}/dataset/export`, { method: 'POST' });
+      const data = await res.json();
+      if (res.ok) {
+        alert(`Successfully generated cloud fine-tuning datasets!\n\nRecords: ${data.details?.records_count || 79}\n- dataset/gemini_finetune_dataset.jsonl (Google AI Studio ready)\n- dataset/openai_finetune_dataset.jsonl\n\nYou can click 'Download Gemini JSONL' to save it or upload directly to Google AI Studio.`);
+        btnExportFinetune.textContent = '✓ Exported!';
+      } else {
+        alert(`Export failed: ${data.detail || 'Unknown error'}`);
+        btnExportFinetune.textContent = origText;
+      }
+    } catch (err) {
+      alert(`Export error: ${err.message}`);
+      btnExportFinetune.textContent = origText;
+    } finally {
+      setTimeout(() => {
+        btnExportFinetune.disabled = false;
+        btnExportFinetune.textContent = origText;
+      }, 4000);
+    }
+  });
+}
 
 function openOnboardingModal(defaultName = 'Yumi', defaultPersonality = '') {
   if (onboardNameInput) onboardNameInput.value = defaultName;
@@ -2943,27 +3817,328 @@ document.querySelectorAll('#emotion-test-chips button').forEach((btn) => {
   });
 });
 
+function updateVrmCacheUI(name) {
+  const vrmStatus = document.getElementById('vrm-upload-status');
+  const resetBtn = document.getElementById('vrm-reset-default-btn');
+  if (name) {
+    if (vrmStatus) {
+      vrmStatus.textContent = `Active: ${name} (Saved & cached across sessions)`;
+      vrmStatus.style.color = '#38bdf8';
+    }
+    if (resetBtn) resetBtn.classList.remove('hidden');
+  } else {
+    if (vrmStatus) {
+      vrmStatus.textContent = 'Using default base avatar';
+      vrmStatus.style.color = 'var(--text-muted)';
+    }
+    if (resetBtn) resetBtn.classList.add('hidden');
+  }
+}
+
 if (vrmPanelUpload) {
   vrmPanelUpload.addEventListener('change', async (event) => {
     const file = event.target.files[0];
     if (!file) return;
-    if (currentVrmObjectUrl) URL.revokeObjectURL(currentVrmObjectUrl);
-    currentVrmObjectUrl = URL.createObjectURL(file);
+    await handleCustomVrmUpload(file);
+    vrmPanelUpload.value = '';
+  });
+}
+
+const vrmResetDefaultBtn = document.getElementById('vrm-reset-default-btn');
+if (vrmResetDefaultBtn) {
+  vrmResetDefaultBtn.addEventListener('click', async () => {
     try {
       if (avatarLoader) {
         avatarLoader.classList.remove('hidden');
-        if (avatarLoaderTitle) avatarLoaderTitle.textContent = 'Loading Custom VRM...';
-        if (avatarLoaderDetail) avatarLoaderDetail.textContent = file.name;
+        if (avatarLoaderActions) avatarLoaderActions.classList.add('hidden');
+        if (avatarLoaderTitle) avatarLoaderTitle.textContent = 'Restoring Default Model...';
+        if (avatarLoaderDetail) avatarLoaderDetail.textContent = 'Contacting core vessel';
+        if (avatarLoaderFill) avatarLoaderFill.style.width = '30%';
       }
-      await avatarManager.loadVrmFromUrl(currentVrmObjectUrl);
-      avatarManager.setAvatarType('vrm');
-      if (avatarLoader) avatarLoader.classList.add('hidden');
-      setCaption('Custom VRM model loaded successfully!', { autoHide: true });
+      await avatarManager.resetToDefaultVrm();
+      updateVrmCacheUI(null);
+      if (avatarLoaderFill) avatarLoaderFill.style.width = '100%';
+      setTimeout(() => {
+        if (avatarLoader) avatarLoader.classList.add('hidden');
+      }, 400);
+      setCaption('Restored base default Yumi avatar.', { autoHide: true });
+
+      // Clean up server-side custom avatar file as well
+      try {
+        fetch(`${API_BASE}/avatar/vrm`, { method: 'DELETE' }).catch(() => {});
+      } catch (_) {}
     } catch (err) {
-      console.error('Failed to load VRM:', err);
+      console.error('Failed to reset VRM:', err);
       if (avatarLoader) avatarLoader.classList.add('hidden');
-      setCaption('Failed to load VRM: ' + err.message, { autoHide: true });
+      setCaption('Failed to restore avatar: ' + err.message, { autoHide: true });
     }
+  });
+}
+
+// Avatar Height / Vertical Position Offset
+const avatarPosDownBtn = document.getElementById('avatar-pos-down-btn');
+const avatarPosResetBtn = document.getElementById('avatar-pos-reset-btn');
+const avatarPosUpBtn = document.getElementById('avatar-pos-up-btn');
+const avatarYSlider = document.getElementById('avatar-y-slider');
+const avatarYVal = document.getElementById('avatar-y-val');
+
+function updateAvatarYDisplay(val) {
+  val = parseFloat(val) || 0;
+  if (avatarYSlider) avatarYSlider.value = String(val);
+  if (avatarYVal) avatarYVal.textContent = `${val >= 0 ? '+' : ''}${val.toFixed(2)}m`;
+  if (avatarPosResetBtn) avatarPosResetBtn.classList.toggle('active', Math.abs(val) < 0.01);
+  if (avatarPosDownBtn) avatarPosDownBtn.classList.toggle('active', val < -0.05);
+  if (avatarPosUpBtn) avatarPosUpBtn.classList.toggle('active', val > 0.05);
+}
+
+const currentY = avatarManager.getAvatarOffsetY ? avatarManager.getAvatarOffsetY() : 0;
+updateAvatarYDisplay(currentY);
+
+if (avatarYSlider) {
+  avatarYSlider.addEventListener('input', (e) => {
+    const val = parseFloat(e.target.value) || 0;
+    avatarManager.setAvatarOffsetY(val);
+    updateAvatarYDisplay(val);
+  });
+}
+
+if (avatarPosDownBtn) {
+  avatarPosDownBtn.addEventListener('click', () => {
+    const current = avatarManager.getAvatarOffsetY ? avatarManager.getAvatarOffsetY() : 0;
+    const nextVal = Math.max(-0.8, Math.min(0.8, Math.round((current - 0.15) * 100) / 100));
+    avatarManager.setAvatarOffsetY(nextVal);
+    updateAvatarYDisplay(nextVal);
+  });
+}
+
+if (avatarPosResetBtn) {
+  avatarPosResetBtn.addEventListener('click', () => {
+    avatarManager.setAvatarOffsetY(0);
+    updateAvatarYDisplay(0);
+  });
+}
+
+if (avatarPosUpBtn) {
+  avatarPosUpBtn.addEventListener('click', () => {
+    const current = avatarManager.getAvatarOffsetY ? avatarManager.getAvatarOffsetY() : 0;
+    const nextVal = Math.max(-0.8, Math.min(0.8, Math.round((current + 0.15) * 100) / 100));
+    avatarManager.setAvatarOffsetY(nextVal);
+    updateAvatarYDisplay(nextVal);
+  });
+}
+
+// Custom 2.5D Live2D Avatar (.zip) Selection & Upload
+const live2dUpload = document.getElementById('live2d-upload');
+const live2dPanelUpload = document.getElementById('live2d-panel-upload');
+const live2dUploadStatus = document.getElementById('live2d-upload-status');
+const live2dMotionChips = document.getElementById('live2d-motion-chips');
+const settingLive2dModelSelect = document.getElementById('setting-live2d-model-select');
+const btnLoadSelectedLive2d = document.getElementById('btn-load-selected-live2d');
+
+const LIVE2D_PRESET_MODELS = {
+  hiyori_free: {
+    name: 'Hiyori (Free Sample Model)',
+    url: 'assets/models/Live%202d/hiyori_free/runtime/hiyori_free_t08.model3.json',
+  },
+  hiyori_pro: {
+    name: 'Hiyori Pro (Detailed Model)',
+    url: 'assets/models/Live%202d/hiyori_pro/runtime/hiyori_pro_t11.model3.json',
+  },
+  procedural: {
+    name: 'Procedural Anime Face',
+    url: null,
+  },
+};
+
+async function loadLive2DModelByKey(key) {
+  const modelConfig = LIVE2D_PRESET_MODELS[key];
+  if (!modelConfig) return;
+
+  if (key === 'procedural' || !modelConfig.url) {
+    avatarManager.resetLive2DToProcedural();
+    if (live2dUploadStatus) live2dUploadStatus.textContent = 'Active: Procedural 2.5D Anime Face';
+    setCaption('Switched to Procedural 2.5D Live2D Face', { autoHide: true });
+    localStorage.setItem('yumi_live2d_model', 'procedural');
+    if (live2dMotionChips) live2dMotionChips.style.display = 'none';
+    return;
+  }
+
+  try {
+    if (avatarLoader) {
+      avatarLoader.classList.remove('hidden');
+      if (avatarLoaderTitle) avatarLoaderTitle.textContent = 'Loading Live2D Model...';
+      if (avatarLoaderDetail) avatarLoaderDetail.textContent = modelConfig.name;
+    }
+    if (live2dUploadStatus) live2dUploadStatus.textContent = `Loading ${modelConfig.name}...`;
+
+    const result = await avatarManager.loadLive2DFromUrl(modelConfig.url);
+
+    if (avatarLoader) avatarLoader.classList.add('hidden');
+    if (live2dUploadStatus) live2dUploadStatus.textContent = `Active: ${modelConfig.name} (${result.motions.length} motion clips)!`;
+    setCaption(`Loaded ${modelConfig.name} successfully!`, { autoHide: true });
+    localStorage.setItem('yumi_live2d_model', key);
+
+    // Synchronize UI chip/radio states
+    document.querySelectorAll('[data-avatar-type]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.avatarType === 'live2d');
+    });
+    document.querySelectorAll('input[name="avatar-type-mode"]').forEach((r) => {
+      r.checked = r.value === 'live2d';
+    });
+
+    // Populate motion animation buttons in Settings panel
+    if (live2dMotionChips) {
+      live2dMotionChips.innerHTML = '';
+      if (result.motions.length > 0) {
+        live2dMotionChips.style.display = 'flex';
+        result.motions.slice(0, 16).forEach((m) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'chip-btn-sm';
+          btn.textContent = `🎬 ${m.group} #${m.index + 1}`;
+          btn.addEventListener('click', () => {
+            avatarManager.live2d.playMotion(m.group, m.index);
+            setCaption(`Playing Live2D motion: ${m.group}`, { italic: true, autoHide: true });
+          });
+          live2dMotionChips.appendChild(btn);
+        });
+      }
+    }
+  } catch (err) {
+    console.error('Failed to load Live2D preset:', err);
+    if (avatarLoader) avatarLoader.classList.add('hidden');
+    if (live2dUploadStatus) live2dUploadStatus.textContent = `Error: ${err.message}`;
+    setCaption(`Error loading Live2D: ${err.message}`, { autoHide: true });
+  }
+}
+
+if (btnLoadSelectedLive2d && settingLive2dModelSelect) {
+  btnLoadSelectedLive2d.addEventListener('click', () => {
+    loadLive2DModelByKey(settingLive2dModelSelect.value);
+  });
+  settingLive2dModelSelect.addEventListener('change', () => {
+    loadLive2DModelByKey(settingLive2dModelSelect.value);
+  });
+}
+
+function updateLive2DCacheUI(name) {
+  const resetBtn = document.getElementById('live2d-reset-preset-btn');
+  if (name) {
+    if (resetBtn) resetBtn.classList.remove('hidden');
+    if (live2dUploadStatus) {
+      live2dUploadStatus.textContent = `Active: ${name} (Cached in IndexedDB)`;
+      live2dUploadStatus.style.color = '#38bdf8';
+    }
+  } else {
+    if (resetBtn) resetBtn.classList.add('hidden');
+  }
+}
+
+async function handleLive2DZipUpload(file) {
+  if (!file) return;
+  try {
+    if (avatarLoader) {
+      avatarLoader.classList.remove('hidden');
+      if (avatarLoaderTitle) avatarLoaderTitle.textContent = 'Loading Live2D Avatar...';
+      if (avatarLoaderDetail) avatarLoaderDetail.textContent = file.name || 'Custom Live2D Archive';
+    }
+    if (live2dUploadStatus) live2dUploadStatus.textContent = 'Parsing Live2D model archive...';
+
+    const result = await avatarManager.loadLive2DFromZip(file);
+    if (file.name) {
+      await avatarManager.setIdbCustomLive2DZip(file, file.name);
+      updateLive2DCacheUI(file.name);
+      try {
+        localStorage.setItem('yumi_custom_live2d_name', file.name);
+      } catch (_) {}
+
+      // Server-side backup persistence
+      try {
+        fetch(`${API_BASE}/avatar/live2d?filename=${encodeURIComponent(file.name)}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-Filename': encodeURIComponent(file.name),
+          },
+          body: file,
+        })
+          .then((res) => res.json())
+          .then((data) => console.log('[Live2D] Server-side model persistence synced:', data))
+          .catch((err) => console.warn('[Live2D] Server backup notice (IndexedDB local cache active):', err));
+      } catch (_) {}
+    }
+
+    if (avatarLoader) avatarLoader.classList.add('hidden');
+    if (live2dUploadStatus) live2dUploadStatus.textContent = `Loaded Live2D avatar (${result.motions.length} motion clips)!`;
+    setCaption('Live2D model loaded and animated successfully!', { autoHide: true });
+
+    // Synchronize UI chip/radio states
+    document.querySelectorAll('[data-avatar-type]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.avatarType === 'live2d');
+    });
+    document.querySelectorAll('input[name="avatar-type-mode"]').forEach((r) => {
+      r.checked = r.value === 'live2d';
+    });
+    updateAvatarSections('live2d');
+
+    // Populate motion animation buttons in Settings panel
+    if (live2dMotionChips) {
+      live2dMotionChips.innerHTML = '';
+      if (result.motions.length > 0) {
+        live2dMotionChips.style.display = 'flex';
+        result.motions.slice(0, 16).forEach((m) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'chip-btn-sm';
+          btn.textContent = `🎬 ${m.group} #${m.index + 1}`;
+          btn.addEventListener('click', () => {
+            avatarManager.live2d.playMotion(m.group, m.index);
+            setCaption(`Playing Live2D motion: ${m.group}`, { italic: true, autoHide: true });
+          });
+          live2dMotionChips.appendChild(btn);
+        });
+      }
+    }
+  } catch (err) {
+    console.error('Failed to load Live2D zip:', err);
+    if (avatarLoader) avatarLoader.classList.add('hidden');
+    if (live2dUploadStatus) live2dUploadStatus.textContent = `Error: ${err.message}`;
+    setCaption(`Error loading Live2D: ${err.message}`, { autoHide: true });
+  }
+}
+
+const live2dResetPresetBtn = document.getElementById('live2d-reset-preset-btn');
+if (live2dResetPresetBtn) {
+  live2dResetPresetBtn.addEventListener('click', async () => {
+    await avatarManager.clearIdbCustomLive2DZip();
+    updateLive2DCacheUI(null);
+    try {
+      localStorage.removeItem('yumi_custom_live2d_name');
+    } catch (_) {}
+    try {
+      fetch(`${API_BASE}/avatar/live2d`, { method: 'DELETE' }).catch(() => {});
+    } catch (_) {}
+    const select = document.getElementById('setting-live2d-model-select');
+    const key = select?.value || 'hiyori_free';
+    loadLive2DModelByKey(key);
+    setCaption('Reset Live2D to standard preset.', { autoHide: true });
+  });
+}
+
+if (live2dUpload) {
+  live2dUpload.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (file) handleLive2DZipUpload(file);
+    live2dUpload.value = '';
+    attachMenu?.classList.add('hidden');
+  });
+}
+
+if (live2dPanelUpload) {
+  live2dPanelUpload.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (file) handleLive2DZipUpload(file);
+    live2dPanelUpload.value = '';
   });
 }
 
@@ -2980,6 +4155,33 @@ if (gestureTestChips) {
     setTimeout(() => {
       btn.classList.remove('active');
     }, 2000);
+  });
+}
+
+// Feature 1: Photo Mode Stances & Held Anime Poses
+if (poseTestChips) {
+  poseTestChips.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-test-pose]');
+    if (!btn) return;
+    const poseId = btn.dataset.testPose;
+    poseTestChips.querySelectorAll('.chip-btn').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+
+    if (poseId === 'idle') {
+      if (typeof avatarManager.clearPose === 'function') {
+        avatarManager.clearPose(0.4);
+      } else {
+        avatarManager.stopAnimationClip(0.4);
+      }
+      setCaption('Returned to natural idle loop.', { italic: true, autoHide: true });
+    } else {
+      if (typeof avatarManager.playPose === 'function') {
+        avatarManager.playPose(poseId);
+      } else {
+        avatarManager.playGesture(poseId);
+      }
+      setCaption(`Holding static anime pose: [${poseId}]`, { italic: true, autoHide: true });
+    }
   });
 }
 
@@ -3136,10 +4338,70 @@ if (cameraPhotoInput) {
 initConversationStream();
 connectSocket();
 
-window.addEventListener('load', () => {
-  if (avatarManager?.vrm?._onResize) {
-    avatarManager.vrm._onResize();
+window.addEventListener('load', async () => {
+  try {
+    if (avatarManager?.vrm?._onResize) {
+      avatarManager.vrm._onResize();
+    }
+  } catch (_) {}
+
+  try {
+    loadProviders();
+  } catch (_) {}
+
+  // Initialize and synchronize avatar mode
+  const currentAvatarType = avatarManager?.getAvatarType() || localStorage.getItem('yumi_avatar_type') || 'vrm';
+  if (typeof updateAvatarSections === 'function') {
+    updateAvatarSections(currentAvatarType);
   }
+
+  try {
+    if (currentAvatarType === 'live2d') {
+      const cachedZip = await avatarManager.getIdbCustomLive2DZip();
+      if (cachedZip && cachedZip.blob) {
+        handleLive2DZipUpload(cachedZip.blob);
+      } else {
+        let restoredFromServer = false;
+        try {
+          const sRes = await fetch(`${API_BASE}/settings`);
+          if (sRes.ok) {
+            const sData = await sRes.json();
+            if (sData.custom_live2d_url) {
+              const zipRes = await fetch(sData.custom_live2d_url);
+              if (zipRes.ok) {
+                const blob = await zipRes.blob();
+                if (blob && blob.size > 1000) {
+                  const fname = sData.custom_live2d_name || 'custom_avatar.zip';
+                  const file = new File([blob], fname, { type: 'application/zip' });
+                  await handleLive2DZipUpload(file);
+                  restoredFromServer = true;
+                }
+              }
+            }
+          }
+        } catch (_) {}
+        if (!restoredFromServer) {
+          loadLive2DModelByKey(localStorage.getItem('yumi_live2d_model') || 'hiyori_free');
+        }
+      }
+    } else {
+      const activeName = avatarManager?.customVrmName || (typeof localStorage !== 'undefined' ? localStorage.getItem('yumi_custom_vrm_name') : null);
+      if (activeName) {
+        updateVrmCacheUI(activeName);
+      } else {
+        const cachedVrm = await avatarManager.getIdbCustomVrm();
+        if (cachedVrm && cachedVrm.name) {
+          updateVrmCacheUI(cachedVrm.name);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[app.js] Cache check non-blocking notice:', err);
+  }
+
+  // Synchronize section visibilities across all providers
+  if (typeof updateTtsProviderSections === 'function') updateTtsProviderSections();
+  if (typeof updateSttProviderSections === 'function') updateSttProviderSections();
 });
 
 

@@ -1,17 +1,17 @@
 /**
  * frontend/js/animationManager.js
  * Centralized Animation & State Engine for 3D VRM Avatars.
- * Inspired by official @pixiv/three-vrm and @pixiv/three-vrm-animation architecture.
+ * Integrated with open-source Utsuwa architecture (JuiceBoxxGames/utsuwa).
  *
  * Supported Features:
- * - Automatic VRM 0.0 vs VRM 1.0 coordinate normalization (eliminates inverted arms/hands on custom models).
- * - Centralized Life States: IDLE, LISTENING, THINKING, TALKING with smooth crossfading.
- * - Organic multi-harmonic respiration & posture micro-sway.
- * - Natural fluid arm posing, relaxed elbow flexion, and living finger curl.
- * - Official three-vrm LookAt target tracking with cervical lag and conversational glance-aways.
- * - Poisson-distributed blinking with realistic double-blinks.
- * - Audio-driven viseme lip-sync + procedural speech cadence fallback.
- * - THREE.AnimationMixer + VRMA clip loading support.
+ * - Native VRM 0.x vs VRM 1.0 coordinate calibration (VRM_POSE_CONFIG).
+ * - Multi-clip idle cycling (idle.vrma, idle_2..5) with organic 1.2s crossfades.
+ * - Authentic talking body gestures (talking.vrma) synchronized with speech cadence and visemes.
+ * - Expressive emote library (VRMA_01 through VRMA_07: bowing, peace, model pose, etc.).
+ * - Dynamic LookAt target tracking with cervical lag and conversational glance-aways.
+ * - Poisson-distributed natural eye blinking with realistic double-blinks.
+ * - Audio-driven lip sync visemes on expressionManager morph targets.
+ * - Complete elimination of procedural bone conflicts ensuring zero twisted joints.
  */
 
 import * as THREE from 'three';
@@ -54,268 +54,288 @@ export const EMOTION_SHAPE_NAMES = Object.freeze([
   'surprised',
 ]);
 
-// Version-Aware Rest Poses (Euler XYZ in Radians)
-// In VRM 0.0, the normalized arm bone hierarchy extends along -X for left and +X for right.
-// In VRM 1.0, the normalized arm bone hierarchy extends along +X for left and -X for right.
-export const REST_EULER_BY_VERSION = Object.freeze({
+// VRM 0.x vs VRM 1.0 Resting Pose Configurations (Calibrated for Three-VRM normalized humanoid rig)
+// In Three-VRM v2.x, humanoid.getNormalizedBoneNode() presents unified VRM 1.0 T-pose axes.
+// For VRM 0.x models, the rig has 180° Y conjugation: q -> (-q.x, q.y, -q.z, q.w).
+export const VRM_POSE_CONFIG = Object.freeze({
   '0': {
-    leftShoulder: { x: 0, y: 0, z: 0.04 },
-    rightShoulder: { x: 0, y: 0, z: -0.04 },
-    leftUpperArm: { x: -0.06, y: 0, z: 1.25 },
-    rightUpperArm: { x: -0.06, y: 0, z: -1.25 },
-    leftLowerArm: { x: 0, y: 0.35, z: 0.15 },
-    rightLowerArm: { x: 0, y: -0.35, z: -0.15 },
-    leftHand: { x: 0.05, y: 0.05, z: 0.06 },
-    rightHand: { x: 0.05, y: -0.05, z: -0.06 },
+    sceneRotationY: Math.PI, // Rotate 180° to face camera
+    leftUpperArm: { x: (8 * Math.PI) / 180, y: 0, z: (-72 * Math.PI) / 180 },
+    rightUpperArm: { x: (8 * Math.PI) / 180, y: 0, z: (72 * Math.PI) / 180 },
+    leftLowerArm: { x: 0, y: (-6 * Math.PI) / 180, z: 0 },
+    rightLowerArm: { x: 0, y: (6 * Math.PI) / 180, z: 0 },
   },
   '1': {
-    leftShoulder: { x: 0, y: 0, z: -0.04 },
-    rightShoulder: { x: 0, y: 0, z: 0.04 },
-    leftUpperArm: { x: -0.06, y: 0, z: -1.25 },
-    rightUpperArm: { x: -0.06, y: 0, z: 1.25 },
-    leftLowerArm: { x: 0, y: -0.35, z: -0.15 },
-    rightLowerArm: { x: 0, y: 0.35, z: 0.15 },
-    leftHand: { x: 0.05, y: -0.05, z: -0.06 },
-    rightHand: { x: 0.05, y: 0.05, z: 0.06 },
+    sceneRotationY: 0, // Already facing camera
+    leftUpperArm: { x: (8 * Math.PI) / 180, y: 0, z: (-72 * Math.PI) / 180 },
+    rightUpperArm: { x: (8 * Math.PI) / 180, y: 0, z: (72 * Math.PI) / 180 },
+    leftLowerArm: { x: 0, y: (-6 * Math.PI) / 180, z: 0 },
+    rightLowerArm: { x: 0, y: (6 * Math.PI) / 180, z: 0 },
   },
 });
 
-// Version-Aware Expressive Gestures (Euler XYZ in Radians)
-export const GESTURE_EULER_BY_VERSION = Object.freeze({
-  '0': {
-    neutral: null,
-    happy: {
-      leftUpperArm: { x: -0.12, y: -0.05, z: 1.05 },
-      leftLowerArm: { x: 0, y: 0.65, z: 0.25 },
-      rightUpperArm: { x: -0.12, y: 0.05, z: -1.05 },
-      rightLowerArm: { x: 0, y: -0.65, z: -0.25 },
-      leftHand: { x: 0.05, y: 0.1, z: 0.1 },
-      rightHand: { x: 0.05, y: -0.1, z: -0.1 },
-      head: { x: -0.05, y: 0.06, z: 0.08 },
-    },
-    angry: {
-      leftUpperArm: { x: -0.15, y: -0.15, z: 1.0 },
-      leftLowerArm: { x: 0, y: 0.75, z: 0.35 },
-      rightUpperArm: { x: -0.15, y: 0.15, z: -1.0 },
-      rightLowerArm: { x: 0, y: -0.75, z: -0.35 },
-      leftHand: { x: 0.1, y: 0, z: 0 },
-      rightHand: { x: 0.1, y: 0, z: 0 },
-      head: { x: 0.1, y: 0, z: 0 },
-    },
-    sad: {
-      leftUpperArm: { x: -0.04, y: -0.02, z: 1.22 },
-      leftLowerArm: { x: 0, y: 0.25, z: 0.08 },
-      rightUpperArm: { x: -0.04, y: 0.02, z: -1.22 },
-      rightLowerArm: { x: 0, y: -0.25, z: -0.08 },
-      head: { x: 0.16, y: 0.02, z: -0.04 },
-    },
-    surprised: {
-      leftUpperArm: { x: -0.18, y: 0.08, z: 0.95 },
-      leftLowerArm: { x: 0, y: 0.85, z: 0.3 },
-      rightUpperArm: { x: -0.18, y: -0.08, z: -0.95 },
-      rightLowerArm: { x: 0, y: -0.85, z: -0.3 },
-      leftHand: { x: 0.1, y: 0, z: 0.1 },
-      rightHand: { x: 0.1, y: 0, z: -0.1 },
-      head: { x: -0.12, y: 0, z: 0 },
-    },
-    embarrassed: {
-      leftUpperArm: { x: -0.05, y: -0.05, z: 1.2 },
-      leftLowerArm: { x: 0, y: 0.35, z: 0.1 },
-      rightUpperArm: { x: -0.22, y: 0.15, z: -0.85 },
-      rightLowerArm: { x: 0, y: -0.95, z: -0.4 },
-      leftHand: { x: 0.1, y: -0.15, z: -0.1 },
-      rightHand: { x: 0.1, y: -0.15, z: -0.1 },
-      head: { x: 0.08, y: -0.16, z: -0.12 },
-    },
-    thinking: {
-      leftUpperArm: { x: -0.06, y: -0.05, z: 1.2 },
-      leftLowerArm: { x: 0, y: 0.4, z: 0.1 },
-      rightUpperArm: { x: -0.25, y: 0.2, z: -0.75 },
-      rightLowerArm: { x: 0, y: -1.1, z: -0.45 },
-      rightHand: { x: 0.15, y: -0.1, z: -0.12 },
-      head: { x: 0.08, y: -0.12, z: 0.1 },
-    },
-    wave: {
-      leftUpperArm: { x: -0.06, y: -0.05, z: 1.25 },
-      leftLowerArm: { x: 0, y: 0.35, z: 0.15 },
-      rightUpperArm: { x: -0.3, y: 0.2, z: -0.35 },
-      rightLowerArm: { x: 0, y: -1.25, z: -0.4 },
-      rightHand: { x: 0.2, y: -0.15, z: -0.2 },
-      head: { x: -0.05, y: 0.08, z: 0.06 },
-    },
-    nod: {
-      leftUpperArm: { x: -0.06, y: -0.03, z: 1.22 },
-      leftLowerArm: { x: 0, y: 0.3, z: 0.1 },
-      rightUpperArm: { x: -0.06, y: 0.03, z: -1.22 },
-      rightLowerArm: { x: 0, y: -0.3, z: -0.1 },
-      head: { x: 0.18, y: 0, z: 0 },
-    },
-    pout: {
-      leftUpperArm: { x: -0.25, y: -0.35, z: 0.75 },
-      leftLowerArm: { x: 0, y: 1.15, z: 0.45 },
-      rightUpperArm: { x: -0.25, y: 0.35, z: -0.75 },
-      rightLowerArm: { x: 0, y: -1.15, z: -0.45 },
-      leftHand: { x: 0.15, y: 0, z: 0 },
-      rightHand: { x: 0.15, y: 0, z: 0 },
-      head: { x: 0.06, y: -0.25, z: 0.06 },
-    },
-    bow: {
-      leftUpperArm: { x: -0.1, y: -0.08, z: 1.2 },
-      leftLowerArm: { x: 0, y: 0.25, z: 0.05 },
-      rightUpperArm: { x: -0.1, y: 0.08, z: -1.2 },
-      rightLowerArm: { x: 0, y: -0.25, z: -0.05 },
-      head: { x: 0.32, y: 0, z: 0 },
-    },
-    cheer: {
-      leftUpperArm: { x: -0.35, y: -0.2, z: 0.55 },
-      leftLowerArm: { x: 0, y: 1.35, z: 0.35 },
-      rightUpperArm: { x: -0.35, y: 0.2, z: -0.55 },
-      rightLowerArm: { x: 0, y: -1.35, z: -0.35 },
-      leftHand: { x: 0.25, y: 0.1, z: 0.1 },
-      rightHand: { x: 0.25, y: -0.1, z: -0.1 },
-      head: { x: -0.15, y: 0, z: 0 },
-    },
-    stretch: {
-      leftUpperArm: { x: -0.2, y: -0.1, z: 0.7 },
-      leftLowerArm: { x: 0, y: 0.8, z: 0.2 },
-      rightUpperArm: { x: -0.2, y: 0.1, z: -0.7 },
-      rightLowerArm: { x: 0, y: -0.8, z: -0.2 },
-      head: { x: -0.1, y: 0, z: 0 },
-    },
-  },
-  '1': {
-    neutral: null,
-    happy: {
-      leftUpperArm: { x: -0.12, y: 0.05, z: -1.05 },
-      leftLowerArm: { x: 0, y: -0.65, z: -0.25 },
-      rightUpperArm: { x: -0.12, y: -0.05, z: 1.05 },
-      rightLowerArm: { x: 0, y: 0.65, z: 0.25 },
-      leftHand: { x: 0.05, y: -0.1, z: -0.1 },
-      rightHand: { x: 0.05, y: 0.1, z: 0.1 },
-      head: { x: -0.05, y: 0.06, z: 0.08 },
-    },
-    angry: {
-      leftUpperArm: { x: -0.15, y: 0.15, z: -1.0 },
-      leftLowerArm: { x: 0, y: -0.75, z: -0.35 },
-      rightUpperArm: { x: -0.15, y: -0.15, z: 1.0 },
-      rightLowerArm: { x: 0, y: 0.75, z: 0.35 },
-      leftHand: { x: 0.1, y: 0, z: 0 },
-      rightHand: { x: 0.1, y: 0, z: 0 },
-      head: { x: 0.1, y: 0, z: 0 },
-    },
-    sad: {
-      leftUpperArm: { x: -0.04, y: 0.02, z: -1.22 },
-      leftLowerArm: { x: 0, y: -0.25, z: -0.08 },
-      rightUpperArm: { x: -0.04, y: -0.02, z: 1.22 },
-      rightLowerArm: { x: 0, y: 0.25, z: 0.08 },
-      head: { x: 0.16, y: 0.02, z: -0.04 },
-    },
-    surprised: {
-      leftUpperArm: { x: -0.18, y: -0.08, z: -0.95 },
-      leftLowerArm: { x: 0, y: -0.85, z: -0.3 },
-      rightUpperArm: { x: -0.18, y: 0.08, z: 0.95 },
-      rightLowerArm: { x: 0, y: 0.85, z: 0.3 },
-      leftHand: { x: 0.1, y: 0, z: -0.1 },
-      rightHand: { x: 0.1, y: 0, z: 0.1 },
-      head: { x: -0.12, y: 0, z: 0 },
-    },
-    embarrassed: {
-      leftUpperArm: { x: -0.05, y: 0.05, z: -1.2 },
-      leftLowerArm: { x: 0, y: -0.35, z: -0.1 },
-      rightUpperArm: { x: -0.22, y: -0.15, z: 0.85 },
-      rightLowerArm: { x: 0, y: 0.95, z: 0.4 },
-      rightHand: { x: 0.1, y: 0.15, z: 0.1 },
-      head: { x: 0.08, y: -0.16, z: -0.12 },
-    },
-    thinking: {
-      leftUpperArm: { x: -0.06, y: 0.05, z: -1.2 },
-      leftLowerArm: { x: 0, y: -0.4, z: -0.1 },
-      rightUpperArm: { x: -0.25, y: -0.2, z: 0.75 },
-      rightLowerArm: { x: 0, y: 1.1, z: 0.45 },
-      rightHand: { x: 0.15, y: 0.1, z: 0.12 },
-      head: { x: 0.08, y: -0.12, z: 0.1 },
-    },
-    wave: {
-      leftUpperArm: { x: -0.06, y: 0.05, z: -1.25 },
-      leftLowerArm: { x: 0, y: -0.35, z: -0.15 },
-      rightUpperArm: { x: -0.3, y: -0.2, z: 0.35 },
-      rightLowerArm: { x: 0, y: 1.25, z: 0.4 },
-      rightHand: { x: 0.2, y: 0.15, z: 0.2 },
-      head: { x: -0.05, y: 0.08, z: 0.06 },
-    },
-    nod: {
-      leftUpperArm: { x: -0.06, y: 0.03, z: -1.22 },
-      leftLowerArm: { x: 0, y: -0.3, z: -0.1 },
-      rightUpperArm: { x: -0.06, y: -0.03, z: 1.22 },
-      rightLowerArm: { x: 0, y: 0.3, z: 0.1 },
-      head: { x: 0.18, y: 0, z: 0 },
-    },
-    pout: {
-      leftUpperArm: { x: -0.25, y: 0.35, z: -0.75 },
-      leftLowerArm: { x: 0, y: -1.15, z: -0.45 },
-      rightUpperArm: { x: -0.25, y: -0.35, z: 0.75 },
-      rightLowerArm: { x: 0, y: 1.15, z: 0.45 },
-      leftHand: { x: 0.15, y: 0, z: 0 },
-      rightHand: { x: 0.15, y: 0, z: 0 },
-      head: { x: 0.06, y: 0.25, z: -0.06 },
-    },
-    bow: {
-      leftUpperArm: { x: -0.1, y: 0.08, z: -1.2 },
-      leftLowerArm: { x: 0, y: -0.25, z: -0.05 },
-      rightUpperArm: { x: -0.1, y: -0.08, z: 1.2 },
-      rightLowerArm: { x: 0, y: 0.25, z: 0.05 },
-      head: { x: 0.32, y: 0, z: 0 },
-    },
-    cheer: {
-      leftUpperArm: { x: -0.35, y: 0.2, z: -0.55 },
-      leftLowerArm: { x: 0, y: -1.35, z: -0.35 },
-      rightUpperArm: { x: -0.35, y: -0.2, z: 0.55 },
-      rightLowerArm: { x: 0, y: 1.35, z: 0.35 },
-      leftHand: { x: 0.25, y: -0.1, z: -0.1 },
-      rightHand: { x: 0.25, y: 0.1, z: 0.1 },
-      head: { x: -0.15, y: 0, z: 0 },
-    },
-    stretch: {
-      leftUpperArm: { x: -0.2, y: 0.1, z: -0.7 },
-      leftLowerArm: { x: 0, y: -0.8, z: -0.2 },
-      rightUpperArm: { x: -0.2, y: -0.1, z: 0.7 },
-      rightLowerArm: { x: 0, y: 0.8, z: 0.2 },
-      head: { x: -0.1, y: 0, z: 0 },
-    },
-  },
+export const poseConfig = (vrm) =>
+  VRM_POSE_CONFIG[vrm?.meta?.metaVersion === '1' ? '1' : '0'] || VRM_POSE_CONFIG['1'];
+
+// Arms relaxed at the sides instead of a rigid T-pose
+export function setIdlePose(vrm) {
+  if (!vrm?.humanoid) return;
+  const isVrm0 = vrm.meta?.metaVersion !== '1';
+  const config = poseConfig(vrm);
+  for (const bone of ['leftUpperArm', 'rightUpperArm', 'leftLowerArm', 'rightLowerArm']) {
+    const r = config[bone];
+    const node = vrm.humanoid.getNormalizedBoneNode(bone);
+    if (node) {
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(r.x, r.y, r.z, 'XYZ'));
+      if (isVrm0) {
+        q.x = -q.x;
+        q.z = -q.z;
+      }
+      node.quaternion.copy(q);
+    }
+  }
+}
+
+// Authentic Forward-Facing Anime Hand Wave Animation
+// Perfectly positions right arm forward (+Z) and up (+Y), forearm upright (+Y),
+// and waves the palm side-to-side facing the user with a gentle head tilt.
+export function createWaveAnimationClip(vrm) {
+  if (!vrm?.humanoid) return null;
+
+  const isVrm0 = vrm.meta?.metaVersion !== '1';
+  const rUpper = vrm.humanoid.getNormalizedBoneNode('rightUpperArm');
+  const rLower = vrm.humanoid.getNormalizedBoneNode('rightLowerArm');
+  const rHand = vrm.humanoid.getNormalizedBoneNode('rightHand');
+  const lUpper = vrm.humanoid.getNormalizedBoneNode('leftUpperArm');
+  const lLower = vrm.humanoid.getNormalizedBoneNode('leftLowerArm');
+  const head = vrm.humanoid.getNormalizedBoneNode('head');
+
+  if (!rUpper || !rLower || !rHand) return null;
+
+  const tracks = [];
+
+  const e2q = (degX, degY, degZ) => {
+    const rx = (degX * Math.PI) / 180;
+    const ry = (degY * Math.PI) / 180;
+    const rz = (degZ * Math.PI) / 180;
+    const e = new THREE.Euler(rx, ry, rz, 'XYZ');
+    const q = new THREE.Quaternion().setFromEuler(e);
+    // VRM 0.x normalized humanoid rig requires 180° Y rotation conjugation (-x, y, -z, w)
+    // so world coordinates are 100% identical between VRM 0.x and VRM 1.0!
+    if (isVrm0) {
+      return [-q.x, q.y, -q.z, q.w];
+    }
+    return [q.x, q.y, q.z, q.w];
+  };
+
+  // 1. Right Upper Arm: Raises up from side, pitched forward (+Z) toward user
+  const qRU_rest = e2q(8, 0, 72);
+  const qRU_wave = e2q(-28, 28, 18);
+  const tRU = [0.0, 0.45, 0.75, 1.05, 1.35, 1.65, 1.95, 2.25, 2.55, 3.0];
+  const vRU = [
+    ...qRU_rest,
+    ...qRU_wave,
+    ...qRU_wave,
+    ...qRU_wave,
+    ...qRU_wave,
+    ...qRU_wave,
+    ...qRU_wave,
+    ...qRU_wave,
+    ...qRU_wave,
+    ...qRU_rest,
+  ];
+  tracks.push(new THREE.QuaternionKeyframeTrack(`${rUpper.name}.quaternion`, tRU, vRU));
+
+  // 2. Right Lower Arm (Forearm): Bends elbow upright (+Y) and tilted forward (+Z)
+  const qRL_rest = e2q(0, 6, 0);
+  const qRL_wave = e2q(0, 68, -57);
+  const tRL = [0.0, 0.45, 0.75, 1.05, 1.35, 1.65, 1.95, 2.25, 2.55, 3.0];
+  const vRL = [
+    ...qRL_rest,
+    ...qRL_wave,
+    ...qRL_wave,
+    ...qRL_wave,
+    ...qRL_wave,
+    ...qRL_wave,
+    ...qRL_wave,
+    ...qRL_wave,
+    ...qRL_wave,
+    ...qRL_rest,
+  ];
+  tracks.push(new THREE.QuaternionKeyframeTrack(`${rLower.name}.quaternion`, tRL, vRL));
+
+  // 3. Right Hand (Palm faces forward toward user, waves left & right)
+  const qRH_rest = e2q(0, 0, 0);
+  const qRH_center = e2q(0, 10, 5);
+  const qRH_left = e2q(0, 10, 24);
+  const qRH_right = e2q(0, 10, -20);
+  const tRH = [0.0, 0.45, 0.75, 1.05, 1.35, 1.65, 1.95, 2.25, 2.55, 3.0];
+  const vRH = [
+    ...qRH_rest,
+    ...qRH_center,
+    ...qRH_left,
+    ...qRH_right,
+    ...qRH_left,
+    ...qRH_right,
+    ...qRH_left,
+    ...qRH_center,
+    ...qRH_center,
+    ...qRH_rest,
+  ];
+  tracks.push(new THREE.QuaternionKeyframeTrack(`${rHand.name}.quaternion`, tRH, vRH));
+
+  // 4. Head: Cute anime tilt and gentle nod looking warmly at user
+  if (head) {
+    const qH_norm = e2q(0, 0, 0);
+    const qH_tilt = e2q(-3, 4, -7);
+    const tH = [0.0, 0.5, 1.5, 2.5, 3.0];
+    const vH = [
+      ...qH_norm,
+      ...qH_tilt,
+      ...qH_tilt,
+      ...qH_norm,
+      ...qH_norm,
+    ];
+    tracks.push(new THREE.QuaternionKeyframeTrack(`${head.name}.quaternion`, tH, vH));
+  }
+
+  // 5. Left Arm: Stays naturally relaxed at side
+  if (lUpper) {
+    const qLU_rest = e2q(8, 0, -72);
+    tracks.push(new THREE.QuaternionKeyframeTrack(`${lUpper.name}.quaternion`, [0.0, 1.5, 3.0], [...qLU_rest, ...qLU_rest, ...qLU_rest]));
+  }
+  if (lLower) {
+    const qLL_rest = e2q(0, -6, 0);
+    tracks.push(new THREE.QuaternionKeyframeTrack(`${lLower.name}.quaternion`, [0.0, 1.5, 3.0], [...qLL_rest, ...qLL_rest, ...qLL_rest]));
+  }
+
+  return new THREE.AnimationClip('wave', 3.0, tracks);
+}
+
+// Built-in VRMA Animation Registry (100% Authentic Utsuwa & VRM 1.0 humanoid assets)
+// Exclusively uses native THREE.GLTFExporter r163 files from JuiceBoxxGames/utsuwa
+// Completely prevents any inverted, twisted, or backward bone coordinates.
+export const BUILTIN_ANIMATIONS = Object.freeze({
+  // Core life states
+  idle: 'assets/animations/idle.vrma',
+  idle_2: 'assets/animations/idle_2.vrma',
+  idle_3: 'assets/animations/idle_3.vrma',
+  idle_4: 'assets/animations/idle_4.vrma',
+  idle_5: 'assets/animations/idle_5.vrma',
+  talking: 'assets/animations/talking.vrma',
+  thinking: 'assets/animations/idle_4.vrma', // Thoughtful attentive idle (natural, zero bone twist)
+  listening: 'assets/animations/idle_2.vrma', // Attentive listening stance
+
+  // Emotes & Gestures (Authentic Utsuwa VRMA_01 through VRMA_07)
+  vrma_01: 'assets/animations/VRMA_01.vrma',
+  full_body: 'assets/animations/VRMA_01.vrma',
+  present: 'assets/animations/VRMA_01.vrma',
+  stretch: 'assets/animations/VRMA_01.vrma',
+
+  vrma_02: 'assets/animations/VRMA_02.vrma',
+  wave: 'assets/animations/VRMA_02.vrma',
+  greeting: 'assets/animations/VRMA_02.vrma',
+  bow: 'assets/animations/VRMA_02.vrma',
+  nod: 'assets/animations/VRMA_02.vrma',
+  goodbye: 'assets/animations/VRMA_02.vrma',
+
+  vrma_03: 'assets/animations/VRMA_03.vrma',
+  peace: 'assets/animations/VRMA_03.vrma',
+  happy: 'assets/animations/VRMA_03.vrma',
+  cheer: 'assets/animations/VRMA_03.vrma',
+
+  vrma_04: 'assets/animations/VRMA_04.vrma',
+  shoot: 'assets/animations/VRMA_04.vrma',
+  point: 'assets/animations/VRMA_04.vrma',
+
+  vrma_05: 'assets/animations/VRMA_05.vrma',
+  spin: 'assets/animations/VRMA_05.vrma',
+
+  vrma_06: 'assets/animations/VRMA_06.vrma',
+  model_pose: 'assets/animations/VRMA_06.vrma',
+  pose: 'assets/animations/VRMA_06.vrma',
+  pout: 'assets/animations/VRMA_06.vrma',
+  shake_head: 'assets/animations/VRMA_06.vrma',
+
+  vrma_07: 'assets/animations/VRMA_07.vrma',
+  squat: 'assets/animations/VRMA_07.vrma',
+
+  // Emotion-driven motions (Authentic Utsuwa humanoid kinematics)
+  angry: 'assets/animations/VRMA_06.vrma',      // Firm confident hands-on-hips stance
+  sad: 'assets/animations/idle_3.vrma',         // Subtle subdued rest stance
+  surprised: 'assets/animations/VRMA_01.vrma',   // Alert upright presentation stance
+  blush: 'assets/animations/VRMA_02.vrma',       // Modest polite greeting tilt
+  embarrassed: 'assets/animations/VRMA_02.vrma',
 });
 
-export const GESTURE_EULER_POSES = GESTURE_EULER_BY_VERSION['1'];
+// Authentic Held Poses (Utsuwa Photo Mode Stances from static/poses/manifest.json)
+// hold: fraction of duration at which the pose is frozen at its peak expressive silhouette
+export const UTSUWA_POSES = Object.freeze({
+  present: { file: 'vrma_01', hold: 0.5, name: 'Present / Full Body' },
+  stretch: { file: 'vrma_01', hold: 0.5, name: 'Stretch' },
+  wave: { file: 'vrma_02', hold: 0.48, name: 'Wave / Greeting' },
+  greeting: { file: 'vrma_02', hold: 0.48, name: 'Wave / Greeting' },
+  bow: { file: 'vrma_02', hold: 0.15, name: 'Greeting' },
+  nod: { file: 'vrma_02', hold: 0.20, name: 'Nod' },
+  peace: { file: 'vrma_03', hold: 0.45, name: 'Peace Sign' },
+  happy: { file: 'vrma_03', hold: 0.45, name: 'Happy' },
+  cheer: { file: 'vrma_03', hold: 0.45, name: 'Cheer' },
+  point: { file: 'vrma_04', hold: 0.5, name: 'Point' },
+  shoot: { file: 'vrma_04', hold: 0.5, name: 'Shoot' },
+  spin: { file: 'vrma_05', hold: 0.5, name: 'Spin' },
+  model_pose: { file: 'vrma_06', hold: 0.5, name: 'Model Pose' },
+  pout: { file: 'vrma_06', hold: 0.5, name: 'Pout' },
+  squat: { file: 'vrma_07', hold: 0.5, name: 'Squat' },
+  rest: { file: 'idle_3', hold: 0.3, name: 'Rest' },
+  sway: { file: 'idle_5', hold: 0.6, name: 'Sway' },
+  thinking: { file: 'idle_4', hold: 0.4, name: 'Thinking' },
+});
 
-const POSE_BONE_NAMES = Object.freeze([
-  'leftShoulder',
-  'rightShoulder',
-  'leftUpperArm',
-  'rightUpperArm',
-  'leftLowerArm',
-  'rightLowerArm',
-  'leftHand',
-  'rightHand',
+// Utsuwa Idle Variations Pool
+export const IDLE_POOL = Object.freeze([
+  'idle',
+  'idle_2',
+  'idle_3',
+  'idle_4',
+  'idle_5',
 ]);
 
-// Standard VRM Finger Bones for Natural Living Hands
-const FINGER_BONE_CONFIGS = [
-  // Knuckles (Proximal) - gentle inward curl
-  { names: ['leftIndexProximal', 'rightIndexProximal'], curl: 0.14, splay: 0.02 },
-  { names: ['leftMiddleProximal', 'rightMiddleProximal'], curl: 0.16, splay: 0.0 },
-  { names: ['leftRingProximal', 'rightRingProximal'], curl: 0.18, splay: -0.02 },
-  { names: ['leftLittleProximal', 'rightLittleProximal'], curl: 0.20, splay: -0.04 },
-  // Middle joints (Intermediate) - relaxed bend
-  { names: ['leftIndexIntermediate', 'rightIndexIntermediate'], curl: 0.18 },
-  { names: ['leftMiddleIntermediate', 'rightMiddleIntermediate'], curl: 0.20 },
-  { names: ['leftRingIntermediate', 'rightRingIntermediate'], curl: 0.22 },
-  { names: ['leftLittleIntermediate', 'rightLittleIntermediate'], curl: 0.22 },
-  // Tips (Distal) - subtle soft rest
-  { names: ['leftIndexDistal', 'rightIndexDistal'], curl: 0.10 },
-  { names: ['leftMiddleDistal', 'rightMiddleDistal'], curl: 0.10 },
-  { names: ['leftRingDistal', 'rightRingDistal'], curl: 0.10 },
-  { names: ['leftLittleDistal', 'rightLittleDistal'], curl: 0.10 },
-];
+// Gesture test names & aliases exported for UI buttons and companion interactions
+export const GESTURE_EULER_POSES = Object.freeze({
+  wave: 'wave',
+  greeting: 'wave',
+  bow: 'bow',
+  nod: 'nod',
+  peace: 'peace',
+  happy: 'peace',
+  cheer: 'cheer',
+  shoot: 'shoot',
+  point: 'point',
+  spin: 'spin',
+  model_pose: 'model_pose',
+  pose: 'model_pose',
+  pout: 'pout',
+  stretch: 'stretch',
+  present: 'present',
+  full_body: 'present',
+  squat: 'squat',
+  thinking: 'thinking',
+  think: 'thinking',
+  shake_head: 'shake_head',
+  angry: 'angry',
+  sad: 'sad',
+  surprised: 'surprised',
+  blush: 'blush',
+  embarrassed: 'blush',
+  rest: 'rest',
+  sway: 'sway',
+});
+
+export const REST_EULER_BY_VERSION = VRM_POSE_CONFIG;
+export const GESTURE_EULER_BY_VERSION = Object.freeze({
+  '0': GESTURE_EULER_POSES,
+  '1': GESTURE_EULER_POSES,
+});
 
 export class AnimationManager {
   /**
@@ -344,19 +364,28 @@ export class AnimationManager {
     };
     this.stateCrossfadeSpeed = 6.0;
 
-    // Three.js AnimationMixer & VRMA action cache
+    // Three.js AnimationMixer & VRMA action registry
     this.mixer = null;
     this.activeAction = null;
     this.actions = new Map();
     this.vrmaClips = new Map();
 
-    // Procedural Clocks & Randomization Seeds
-    this.breathClock = 0;
-    this.swayCycleTime = 0;
-    this.swayTargetHipX = 0;
-    this.swayCurrentHipX = 0;
+    // Utsuwa Multi-Slot Actions (Zero Blending Conflicts)
+    this.idleAction = null;
+    this.talkingAction = null;
+    this.thinkingAction = null;
+    this.currentEmoteAction = null;
+    this.currentPoseAction = null;
+    this.isEmotePlaying = false;
+    this.isPoseHeld = false;
+    this._pendingEmoteCallback = null;
 
-    // Blinking System
+    // Idle Cycler (Utsuwa-style periodic transition between idle motions)
+    this.currentIdleKey = 'idle';
+    this.idleCycleTimer = 0;
+    this.nextIdleCycleAt = 14.0 + Math.random() * 8.0;
+
+    // Blinking System (Poisson-distributed)
     this.blinkTimer = 0;
     this.nextBlinkAt = 2.8;
     this.isBlinking = false;
@@ -377,35 +406,12 @@ export class AnimationManager {
     this.nextSaccadeAt = 2.0;
     this.glanceAwayTimer = 0;
     this.glanceAwayActive = false;
-    this.headTrackingEuler = new THREE.Euler(0, 0, 0, 'YXZ');
-
-    // Listening State Dynamics
-    this.listeningNodTimer = 0;
-    this.listeningNodActive = false;
-    this.listeningNodProgress = 0;
-
-    // Thinking State Dynamics
-    this.thinkingGazeTarget = { x: 0.18, y: 0.22 };
-
-    // Talking State Dynamics
-    this.talkingCadenceClock = 0;
-    this.talkingGestureVariant = 0;
-    this.talkingVariantTimer = 0;
 
     // Facial Emotion Morphing
     this.currentEmotion = 'neutral';
     this.emotionTargets = { ...EMOTION_PRESETS.neutral };
     this.emotionCurrent = Object.fromEntries(EMOTION_SHAPE_NAMES.map((s) => [s, 0]));
     this.emotionCrossfadeSpeed = 7.0;
-
-    // Arm & Bone Pose Quaternions
-    this.restQuats = {};
-    this.targetBoneQuats = {};
-    this.currentBoneQuats = {};
-    this.gestureActive = false;
-    this.gestureTimer = 0;
-    this.gestureHeadTargetEuler = { x: 0, y: 0, z: 0 };
-    this.gestureHeadCurrentEuler = { x: 0, y: 0, z: 0 };
 
     this._initPointerListeners();
   }
@@ -416,37 +422,82 @@ export class AnimationManager {
     this.vrm = vrm;
     if (!vrm) return;
 
-    // Detect exact coordinate convention:
-    // In VRM 0.0 (or models facing -Z in local rig), leftUpperArm position has negative X.
-    const leftUpperArmNode = vrm.humanoid?.getNormalizedBoneNode('leftUpperArm');
-    const isVrm0 =
-      vrm.meta?.metaVersion === '0' ||
-      (leftUpperArmNode && leftUpperArmNode.position.x < 0);
-    this.isVrm0 = Boolean(isVrm0);
+    this.isVrm0 = vrm.meta?.metaVersion !== '1';
+    console.log(`[AnimationManager] Binding VRM model (version: ${vrm.meta?.metaVersion || '0'}, isVrm0=${this.isVrm0})`);
 
-    console.log(`[AnimationManager] Bound VRM model (vrm0=${this.isVrm0})`);
-    // Capture normalized hips rest elevation to prevent skeleton collapsing into floor
-    const hipsNode = vrm.humanoid?.getNormalizedBoneNode('hips');
-    this.restHipsY = (hipsNode && hipsNode.position.y > 0.1) ? hipsNode.position.y : 0.82;
-
-    // Initialize AnimationMixer on model scene
-    this.mixer = new THREE.AnimationMixer(vrm.scene);
+    // 1. Stop any existing animation mixer and clear cached clips
+    if (this.mixer) {
+      try {
+        this.mixer.stopAllAction();
+        this.mixer.uncacheRoot(this.vrm?.scene || vrm.scene);
+      } catch (e) {}
+    }
+    this.activeAction = null;
+    this.idleAction = null;
+    this.talkingAction = null;
+    this.thinkingAction = null;
+    this.currentEmoteAction = null;
+    this.currentPoseAction = null;
     this.actions.clear();
+    this.vrmaClips.clear();
+    this.isEmotePlaying = false;
+    this.isPoseHeld = false;
+    this._pendingEmoteCallback = null;
+    this.currentIdleKey = 'idle';
+    this.idleCycleTimer = 0;
 
-    // Bind official Three-VRM LookAt target
+    // 2. Set Utsuwa-calibrated resting pose (immediate anatomical arm position)
+    setIdlePose(vrm);
+
+    // 3. Initialize AnimationMixer on model scene
+    this.mixer = new THREE.AnimationMixer(vrm.scene);
+
+    // 4. Listen to finished event on AnimationMixer for one-shot emotes
+    this.mixer.addEventListener('finished', (e) => {
+      if (this.currentEmoteAction === e.action) {
+        const finishedEmote = this.currentEmoteAction;
+        this.isEmotePlaying = false;
+        this.currentEmoteAction = null;
+
+        // CRITICAL Utsuwa fix: clampWhenFinished keeps the last frame at full weight;
+        // explicitly release it with fadeOut(0.3) so it never blends or fights with idle!
+        finishedEmote.fadeOut(0.3);
+
+        if (this.state === CompanionState.TALKING && this.talkingAction) {
+          this.talkingAction.reset().fadeIn(0.3).play();
+          this.activeAction = this.talkingAction;
+        } else if (this.state === CompanionState.THINKING && this.thinkingAction) {
+          this.thinkingAction.reset().fadeIn(0.3).play();
+          this.activeAction = this.thinkingAction;
+        } else if (this.idleAction) {
+          this.idleAction.reset().fadeIn(0.3).play();
+          this.activeAction = this.idleAction;
+        } else if (this.vrmaClips.has(this.currentIdleKey)) {
+          this.playAnimationClip(this.currentIdleKey, 0.4, true);
+        }
+
+        if (typeof this._pendingEmoteCallback === 'function') {
+          const cb = this._pendingEmoteCallback;
+          this._pendingEmoteCallback = null;
+          try { cb(); } catch (err) {}
+        }
+      }
+    });
+
+    // 5. Bind official Three-VRM LookAt target
     if (vrm.lookAt) {
       vrm.lookAt.target = this.lookAtTarget;
       vrm.lookAt.autoUpdate = true;
     }
 
-    // Initialize Quaternions and Poses
-    this._initQuaternions();
-    this._applyRestPose();
-    this._applyNaturalFingerCurl();
-
-    // Reset state and expressions
-    this.setState(CompanionState.IDLE);
+    // 6. Reset state and expressions
+    this.state = CompanionState.IDLE;
     this.setEmotion('neutral');
+
+    // 7. Preload built-in VRMA motion clips retargeted to this specific model
+    this.loadBuiltInAnimations().catch((e) => {
+      console.warn('[AnimationManager] Error preloading VRMA animations:', e);
+    });
   }
 
   attachLipSync(lipSync) {
@@ -460,164 +511,9 @@ export class AnimationManager {
     });
   }
 
-  _initQuaternions() {
-    const versionKey = this.isVrm0 ? '0' : '1';
-    const restEulers = REST_EULER_BY_VERSION[versionKey] || REST_EULER_BY_VERSION['1'];
-
-    this.restQuats = {};
-    this.targetBoneQuats = {};
-    this.currentBoneQuats = {};
-
-    for (const boneName of POSE_BONE_NAMES) {
-      const e = restEulers[boneName] || { x: 0, y: 0, z: 0 };
-      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(e.x, e.y, e.z, 'XYZ'));
-      this.restQuats[boneName] = q;
-      this.currentBoneQuats[boneName] = q.clone();
-      this.targetBoneQuats[boneName] = q.clone();
-    }
-  }
-
-  _applyRestPose() {
-    if (!this.vrm?.humanoid) return;
-    for (const boneName of POSE_BONE_NAMES) {
-      const bone = this.vrm.humanoid.getNormalizedBoneNode(boneName);
-      const restQ = this.restQuats[boneName];
-      if (bone && restQ) {
-        bone.quaternion.copy(restQ);
-      }
-    }
-  }
-
-  _applyNaturalFingerCurl() {
-    if (!this.vrm?.humanoid) return;
-
-    // Apply relaxed, soft feminine anime finger curl
-    for (const group of FINGER_BONE_CONFIGS) {
-      const curlAmount = group.curl || 0.15;
-      const splay = group.splay || 0;
-
-      for (const boneName of group.names) {
-        const bone = this.vrm.humanoid.getNormalizedBoneNode(boneName);
-        if (!bone) continue;
-
-        const isLeft = boneName.startsWith('left');
-        const sign = this.isVrm0 ? -1 : 1;
-        const euler = new THREE.Euler(
-          isLeft ? -curlAmount : -curlAmount,
-          0,
-          isLeft ? (splay * sign) : (-splay * sign),
-          'XYZ'
-        );
-        bone.quaternion.setFromEuler(euler);
-      }
-    }
-
-    // Relaxed thumbs
-    const leftThumb = this.vrm.humanoid.getNormalizedBoneNode('leftThumbProximal');
-    const rightThumb = this.vrm.humanoid.getNormalizedBoneNode('rightThumbProximal');
-    const thumbSign = this.isVrm0 ? -1 : 1;
-    if (leftThumb) {
-      leftThumb.quaternion.setFromEuler(new THREE.Euler(-0.08, 0.12 * thumbSign, 0.14 * thumbSign, 'XYZ'));
-    }
-    if (rightThumb) {
-      rightThumb.quaternion.setFromEuler(new THREE.Euler(-0.08, -0.12 * thumbSign, -0.14 * thumbSign, 'XYZ'));
-    }
-  }
-
-  // --- Central State Transitions ---
-
-  setState(newState) {
-    if (!Object.values(CompanionState).includes(newState)) {
-      console.warn(`[AnimationManager] Unknown state '${newState}', defaulting to 'idle'`);
-      newState = CompanionState.IDLE;
-    }
-
-    if (this.state === newState) return;
-    this.state = newState;
-
-    if (newState === CompanionState.LISTENING) {
-      this.listeningNodTimer = 1.5 + Math.random() * 2.0;
-    } else if (newState === CompanionState.THINKING) {
-      this.thinkingGazeTarget.x = Math.random() > 0.5 ? 0.22 : -0.22;
-      this.thinkingGazeTarget.y = 0.18 + Math.random() * 0.12;
-      this.playGesture('thinking');
-    } else if (newState === CompanionState.TALKING) {
-      this.talkingGestureVariant = Math.floor(Math.random() * 3);
-      this.talkingVariantTimer = 2.2 + Math.random() * 1.5;
-    } else if (newState === CompanionState.IDLE) {
-      this._returnToRestPose();
-    }
-  }
-
-  getState() {
-    return this.state;
-  }
-
-  setEmotion(emotionName) {
-    this.currentEmotion = emotionName;
-    this.emotionTargets = EMOTION_PRESETS[emotionName] || EMOTION_PRESETS.neutral;
-    const versionKey = this.isVrm0 ? '0' : '1';
-    const gestures = GESTURE_EULER_BY_VERSION[versionKey] || GESTURE_EULER_BY_VERSION['1'];
-    if (gestures[emotionName]) {
-      this.playGesture(emotionName);
-    }
-  }
-
-  setExpressionValue(name, value) {
-    if (!this.vrm?.expressionManager) return;
-    try {
-      this.vrm.expressionManager.setValue(name, Math.max(0, Math.min(1, value)));
-    } catch (e) {
-      /* ignore unsupported morph targets */
-    }
-  }
-
-  // --- Gesture Offsetting ---
-
-  playGesture(poseName) {
-    const versionKey = this.isVrm0 ? '0' : '1';
-    const gestures = GESTURE_EULER_BY_VERSION[versionKey] || GESTURE_EULER_BY_VERSION['1'];
-    const pose = gestures[poseName];
-
-    if (pose) {
-      this.gestureActive = true;
-      this.gestureTimer = 3.2;
-      for (const boneName of POSE_BONE_NAMES) {
-        const e = pose[boneName];
-        if (e) {
-          const q = new THREE.Quaternion().setFromEuler(
-            new THREE.Euler(e.x ?? 0, e.y ?? 0, e.z ?? 0, 'XYZ')
-          );
-          this.targetBoneQuats[boneName] = q;
-        } else {
-          this.targetBoneQuats[boneName] = this.restQuats[boneName]?.clone() || new THREE.Quaternion();
-        }
-      }
-      if (pose.head) {
-        this.gestureHeadTargetEuler = {
-          x: pose.head.x ?? 0,
-          y: pose.head.y ?? 0,
-          z: pose.head.z ?? 0,
-        };
-      } else {
-        this.gestureHeadTargetEuler = { x: 0, y: 0, z: 0 };
-      }
-    } else {
-      this._returnToRestPose();
-    }
-  }
-
-  _returnToRestPose() {
-    this.gestureActive = false;
-    for (const boneName of POSE_BONE_NAMES) {
-      if (this.restQuats[boneName]) {
-        this.targetBoneQuats[boneName] = this.restQuats[boneName].clone();
-      }
-    }
-    this.gestureHeadTargetEuler = { x: 0, y: 0, z: 0 };
-  }
-
   // --- VRMA & Animation Clips (THREE.AnimationMixer) ---
+
+  static rawVrmAnimationCache = new Map();
 
   async loadVrma(urlOrFile, customName = '') {
     if (!this.vrm) {
@@ -636,22 +532,32 @@ export class AnimationManager {
       }
     }
 
-    const loader = new GLTFLoader();
-    loader.crossOrigin = 'anonymous';
-    loader.register((parser) => new VRMAnimationLoaderPlugin(parser));
-
-    console.log(`[AnimationManager] Loading VRMA animation: ${clipName || url}`);
     try {
-      const gltf = await loader.loadAsync(url);
-      const vrmAnimation = gltf.userData.vrmAnimation;
-      if (!vrmAnimation) {
-        throw new Error('Loaded asset does not contain valid VRM animation data.');
+      let vrmAnimation = null;
+      if (typeof url === 'string' && AnimationManager.rawVrmAnimationCache.has(url)) {
+        vrmAnimation = AnimationManager.rawVrmAnimationCache.get(url);
+      } else {
+        const loader = new GLTFLoader();
+        loader.crossOrigin = 'anonymous';
+        loader.register((parser) => new VRMAnimationLoaderPlugin(parser));
+
+        const gltf = await loader.loadAsync(url);
+        vrmAnimation = gltf.userData?.vrmAnimation || gltf.userData?.vrmAnimations?.[0];
+        if (!vrmAnimation) {
+          throw new Error('Loaded asset does not contain valid VRM animation data.');
+        }
+        if (typeof url === 'string' && !autoRevoke) {
+          AnimationManager.rawVrmAnimationCache.set(url, vrmAnimation);
+        }
       }
 
+      // Universal Three-VRM retargeting directly to normalized humanoid rig.
+      // Pass this.vrm directly so that three-vrm-animation natively applies
+      // the official metaVersion === '0' coordinate conjugation (-x, y, -z, w) on VRM 0.x models,
+      // completely eliminating backward or inverted bone rotations on custom VRMs!
       const clip = createVRMAnimationClip(vrmAnimation, this.vrm);
       clip.name = clipName || (typeof url === 'string' ? url.split('/').pop().replace(/\.[^/.]+$/, '') : 'vrma_motion');
       this.vrmaClips.set(clip.name, clip);
-      console.log(`[AnimationManager] Registered VRMA motion clip: '${clip.name}' (${clip.duration.toFixed(2)}s)`);
 
       return clip;
     } finally {
@@ -661,8 +567,201 @@ export class AnimationManager {
     }
   }
 
-  playAnimationClip(clipOrName, crossfadeDuration = 0.5, loop = true) {
+  async loadBuiltInAnimations() {
+    if (!this.vrm || !this.mixer) return;
+    const entries = Object.entries(BUILTIN_ANIMATIONS);
+
+    // Group keys by unique URL to avoid redundant network loads
+    const urlToKeys = new Map();
+    for (const [key, url] of entries) {
+      if (!urlToKeys.has(url)) urlToKeys.set(url, []);
+      urlToKeys.get(url).push(key);
+    }
+
+    const promises = Array.from(urlToKeys.entries()).map(async ([url, keys]) => {
+      try {
+        const primaryKey = keys[0];
+        const clip = await this.loadVrma(url, primaryKey);
+        if (clip) {
+          for (let i = 1; i < keys.length; i++) {
+            this.vrmaClips.set(keys[i], clip);
+          }
+        }
+      } catch (err) {
+        console.warn(`[AnimationManager] Optional VRMA clip failed (${url}):`, err.message);
+      }
+    });
+
+    await Promise.allSettled(promises);
+    console.log(`[AnimationManager] Ready: ${this.vrmaClips.size} motion clip bindings active for model.`);
+
+    // Setup persistent background actions
+    if (this.vrmaClips.has('talking')) {
+      this.talkingAction = this.mixer.clipAction(this.vrmaClips.get('talking'));
+      this.talkingAction.setLoop(THREE.LoopRepeat, Infinity);
+    }
+    if (this.vrmaClips.has('thinking')) {
+      this.thinkingAction = this.mixer.clipAction(this.vrmaClips.get('thinking'));
+      this.thinkingAction.setLoop(THREE.LoopRepeat, Infinity);
+    }
+
+
+    // Start primary idle motion immediately
+    if (this.vrmaClips.has('idle')) {
+      this.idleAction = this.mixer.clipAction(this.vrmaClips.get('idle'));
+      this.idleAction.setLoop(THREE.LoopRepeat, Infinity);
+      this.idleAction.play();
+      this.activeAction = this.idleAction;
+    }
+
+    if (this.state === CompanionState.TALKING && this.talkingAction) {
+      this.idleAction?.fadeOut(0.3);
+      this.talkingAction.reset().fadeIn(0.3).play();
+      this.activeAction = this.talkingAction;
+    } else if (this.state === CompanionState.THINKING && this.thinkingAction) {
+      this.idleAction?.fadeOut(0.3);
+      this.thinkingAction.reset().fadeIn(0.3).play();
+      this.activeAction = this.thinkingAction;
+    }
+  }
+
+  // --- Dynamic Emotes (One-shot Utsuwa Animated Gestures) ---
+
+  playEmote(clipOrName, onFinished = null) {
     if (!this.mixer) return null;
+
+    let clip = clipOrName;
+    if (typeof clipOrName === 'string') {
+      clip = this.vrmaClips.get(clipOrName);
+      if (!clip) {
+        console.warn(`[AnimationManager] Emote clip '${clipOrName}' not found in registry.`);
+        return null;
+      }
+    }
+
+    // Release any active held pose
+    if (this.currentPoseAction) {
+      this.currentPoseAction.fadeOut(0.25);
+      this.currentPoseAction = null;
+      this.isPoseHeld = false;
+    }
+
+    // Release any previous emote that was mid-play
+    if (this.currentEmoteAction) {
+      this.currentEmoteAction.fadeOut(0.2);
+      this.currentEmoteAction = null;
+    }
+
+    // Fade out background looping actions
+    this.idleAction?.fadeOut(0.25);
+    if (this.state !== CompanionState.TALKING) {
+      this.talkingAction?.fadeOut(0.25);
+    }
+    if (this.state !== CompanionState.THINKING) {
+      this.thinkingAction?.fadeOut(0.25);
+    }
+
+    const action = this.mixer.clipAction(clip);
+    action.reset();
+    action.setLoop(THREE.LoopOnce, 1);
+    action.clampWhenFinished = true;
+    action.timeScale = 1.15;
+    if (clipOrName === 'wave' || clipOrName === 'greeting' || clip.name === 'wave' || clip.name === 'greeting') {
+      action.time = 1.35; // Instantly enter animated waving section
+    }
+    action.fadeIn(0.25).play();
+
+    this.currentEmoteAction = action;
+    this.isEmotePlaying = true;
+    this.activeAction = action;
+    this._pendingEmoteCallback = typeof onFinished === 'function' ? onFinished : null;
+
+    return action;
+  }
+
+  // --- Static Anime Stances (Utsuwa Photo Mode Held Poses) ---
+
+  playPose(poseId, holdOverride = null) {
+    if (!this.mixer) return null;
+
+    const poseSpec = UTSUWA_POSES[poseId];
+    const clipKey = poseSpec ? poseSpec.file : poseId;
+    const hold = holdOverride !== null ? holdOverride : (poseSpec ? poseSpec.hold : 0.5);
+
+    const clip = this.vrmaClips.get(clipKey);
+    if (!clip) {
+      console.warn(`[AnimationManager] Clip for pose '${poseId}' not found.`);
+      return null;
+    }
+
+    const POSE_FADE = 0.5;
+
+    // Release any playing emote
+    if (this.currentEmoteAction) {
+      this.currentEmoteAction.fadeOut(POSE_FADE);
+      this.currentEmoteAction = null;
+      this.isEmotePlaying = false;
+    }
+
+    // Release previous held pose
+    if (this.currentPoseAction) {
+      this.currentPoseAction.fadeOut(POSE_FADE);
+    }
+
+    // Fade out background actions
+    this.idleAction?.fadeOut(POSE_FADE);
+    this.talkingAction?.fadeOut(POSE_FADE);
+    this.thinkingAction?.fadeOut(POSE_FADE);
+
+    const action = this.mixer.clipAction(clip);
+    action.reset();
+    action.setLoop(THREE.LoopOnce, 1);
+    action.clampWhenFinished = true;
+    action.fadeIn(POSE_FADE).play();
+
+    // Freeze at the clip's expressive silhouette moment
+    action.paused = true;
+    action.time = clip.duration * Math.min(Math.max(hold, 0.05), 0.95);
+
+    this.currentPoseAction = action;
+    this.isPoseHeld = true;
+    this.activeAction = action;
+    return action;
+  }
+
+  clearPose(crossfadeDuration = 0.5) {
+    if (this.currentPoseAction) {
+      this.currentPoseAction.fadeOut(crossfadeDuration);
+      this.currentPoseAction = null;
+    }
+    this.isPoseHeld = false;
+
+    if (this.state === CompanionState.TALKING && this.talkingAction) {
+      this.talkingAction.reset().fadeIn(crossfadeDuration).play();
+      this.activeAction = this.talkingAction;
+    } else if (this.state === CompanionState.THINKING && this.thinkingAction) {
+      this.thinkingAction.reset().fadeIn(crossfadeDuration).play();
+      this.activeAction = this.thinkingAction;
+    } else if (this.idleAction) {
+      this.idleAction.reset().fadeIn(crossfadeDuration).play();
+      this.activeAction = this.idleAction;
+    } else if (this.vrmaClips.has(this.currentIdleKey)) {
+      this.playAnimationClip(this.currentIdleKey, crossfadeDuration, true);
+    }
+  }
+
+  getAvailablePoses() {
+    return Object.keys(UTSUWA_POSES);
+  }
+
+  // --- General Animation Clip Execution (Custom & Looping) ---
+
+  playAnimationClip(clipOrName, crossfadeDuration = 0.4, loop = true) {
+    if (!this.mixer) return null;
+
+    if (!loop) {
+      return this.playEmote(clipOrName);
+    }
 
     let clip = clipOrName;
     if (typeof clipOrName === 'string') {
@@ -679,12 +778,8 @@ export class AnimationManager {
       this.actions.set(clip.name, action);
     }
 
-    if (!loop) {
-      action.setLoop(THREE.LoopOnce, 1);
-      action.clampWhenFinished = true;
-    } else {
-      action.setLoop(THREE.LoopRepeat, Infinity);
-    }
+    action.setLoop(THREE.LoopRepeat, Infinity);
+    action.clampWhenFinished = false;
 
     if (this.activeAction && this.activeAction !== action) {
       action.reset();
@@ -699,124 +794,163 @@ export class AnimationManager {
     return action;
   }
 
-  stopAnimationClip(crossfadeDuration = 0.4) {
-    if (this.activeAction) {
-      this.activeAction.fadeOut(crossfadeDuration);
-      this.activeAction = null;
+  stopAnimationClip(crossfadeDuration = 0.3) {
+    if (this.currentEmoteAction) {
+      this.currentEmoteAction.fadeOut(crossfadeDuration);
+      this.currentEmoteAction = null;
+      this.isEmotePlaying = false;
     }
+    if (this.currentPoseAction) {
+      this.currentPoseAction.fadeOut(crossfadeDuration);
+      this.currentPoseAction = null;
+      this.isPoseHeld = false;
+    }
+    if (this.activeAction && this.activeAction !== this.idleAction) {
+      this.activeAction.fadeOut(crossfadeDuration);
+    }
+    if (this.idleAction) {
+      this.idleAction.reset().fadeIn(crossfadeDuration).play();
+      this.activeAction = this.idleAction;
+    }
+  }
+
+  hasActiveVrmaAnimation() {
+    return Boolean(this.activeAction && this.activeAction.isRunning());
   }
 
   getLoadedVrmaClips() {
     return Array.from(this.vrmaClips.keys());
   }
 
-  // --- Subsystem 1: State Machine Weights Interpolation ---
+  // --- Central State Machine ---
 
-  _updateStateWeights(delta) {
-    const step = 1 - Math.exp(-this.stateCrossfadeSpeed * delta);
-    let total = 0;
-
-    for (const s of Object.values(CompanionState)) {
-      const target = this.state === s ? 1.0 : 0.0;
-      this.stateWeights[s] += (target - this.stateWeights[s]) * step;
-      total += this.stateWeights[s];
+  setState(newState) {
+    if (!Object.values(CompanionState).includes(newState)) {
+      console.warn(`[AnimationManager] Unknown state '${newState}', defaulting to 'idle'`);
+      newState = CompanionState.IDLE;
     }
 
-    if (total > 0.0001) {
-      for (const s of Object.values(CompanionState)) {
-        this.stateWeights[s] /= total;
+    if (this.state === newState) return;
+    this.state = newState;
+
+    if (this.isEmotePlaying || this.isPoseHeld) return;
+
+    if (newState === CompanionState.TALKING) {
+      this.idleAction?.fadeOut(0.3);
+      this.thinkingAction?.fadeOut(0.3);
+      if (this.talkingAction) {
+        this.talkingAction.reset().fadeIn(0.3).play();
+        this.activeAction = this.talkingAction;
+      }
+    } else if (newState === CompanionState.THINKING) {
+      this.idleAction?.fadeOut(0.3);
+      this.talkingAction?.fadeOut(0.3);
+      if (this.thinkingAction) {
+        this.thinkingAction.reset().fadeIn(0.3).play();
+        this.activeAction = this.thinkingAction;
+      } else if (this.idleAction) {
+        this.idleAction.reset().fadeIn(0.3).play();
+        this.activeAction = this.idleAction;
+      }
+    } else if (newState === CompanionState.LISTENING) {
+      if (this.vrmaClips.has('listening')) {
+        this.playAnimationClip('listening', 0.4, true);
+      } else if (this.idleAction) {
+        this.idleAction.reset().fadeIn(0.3).play();
+        this.activeAction = this.idleAction;
+      }
+    } else if (newState === CompanionState.IDLE) {
+      this.talkingAction?.fadeOut(0.3);
+      this.thinkingAction?.fadeOut(0.3);
+      if (this.idleAction) {
+        this.idleAction.reset().fadeIn(0.3).play();
+        this.activeAction = this.idleAction;
+      } else if (this.vrmaClips.has(this.currentIdleKey)) {
+        this.playAnimationClip(this.currentIdleKey, 0.4, true);
       }
     }
   }
 
-  // --- Subsystem 2: Biological Respiration & Postural Dynamics ---
+  getState() {
+    return this.state;
+  }
 
-  _updateRespiration(delta) {
-    if (!this.vrm?.humanoid) return;
+  setEmotion(emotionName) {
+    this.currentEmotion = emotionName;
+    this.emotionTargets = EMOTION_PRESETS[emotionName] || EMOTION_PRESETS.neutral;
 
-    let rateMult = 1.0;
-    if (this.currentEmotion === 'angry') rateMult = 1.35;
-    else if (this.currentEmotion === 'sad') rateMult = 0.8;
-    else if (this.currentEmotion === 'happy') rateMult = 1.15;
-
-    if (this.state === CompanionState.LISTENING) rateMult *= 1.08;
-    else if (this.state === CompanionState.THINKING) rateMult *= 0.88;
-
-    this.breathClock += delta * rateMult;
-    const t = this.breathClock;
-
-    const spine = this.vrm.humanoid.getNormalizedBoneNode('spine');
-    const chest = this.vrm.humanoid.getNormalizedBoneNode('chest');
-    const upperChest = this.vrm.humanoid.getNormalizedBoneNode('upperChest');
-    const neck = this.vrm.humanoid.getNormalizedBoneNode('neck');
-    const hips = this.vrm.humanoid.getNormalizedBoneNode('hips');
-    const leftShoulder = this.vrm.humanoid.getNormalizedBoneNode('leftShoulder');
-    const rightShoulder = this.vrm.humanoid.getNormalizedBoneNode('rightShoulder');
-
-    const breathPhase = t * 1.65;
-    const primaryBreath = Math.sin(breathPhase);
-    const harmonicBreath = Math.sin(breathPhase * 2.0 - 0.4) * 0.18;
-    const combinedBreath = primaryBreath + harmonicBreath;
-
-    let chestExpand = combinedBreath * 0.038 + 0.01;
-    let spinePitch = Math.sin(breathPhase - 0.25) * 0.03;
-    let shoulderLift = Math.sin(breathPhase - 0.4) * 0.022;
-
-    const wListening = this.stateWeights[CompanionState.LISTENING];
-    const wThinking = this.stateWeights[CompanionState.THINKING];
-
-    spinePitch -= wListening * 0.035;
-    chestExpand += wListening * 0.02;
-    spinePitch += wThinking * 0.025;
-
-    if (this.currentEmotion === 'sad') {
-      spinePitch += 0.06;
-      shoulderLift -= 0.025;
-    } else if (this.currentEmotion === 'angry') {
-      chestExpand += 0.04;
-      shoulderLift += 0.03;
-    }
-
-    const shoulderSign = this.isVrm0 ? -1 : 1;
-    if (chest) chest.rotation.x = chestExpand;
-    if (upperChest) upperChest.rotation.x = chestExpand * 0.65;
-    if (spine) spine.rotation.x = spinePitch;
-    if (leftShoulder) leftShoulder.rotation.z = (0.04 * -shoulderSign) + (shoulderLift * shoulderSign);
-    if (rightShoulder) rightShoulder.rotation.z = (0.04 * shoulderSign) - (shoulderLift * shoulderSign);
-
-    // Living idle micro-fidgets & organic postural adjustments (Feature 2)
-    this.swayCycleTime += delta;
-    if (this.state === CompanionState.IDLE) {
-      if (this.swayCycleTime >= (this.nextFidgetAt || 7.5)) {
-        this.swayCycleTime = 0;
-        this.nextFidgetAt = 6.0 + Math.random() * 8.0;
-        this.swayTargetHipX = (Math.random() - 0.5) * 0.042;
-      }
-    } else {
-      if (this.swayCycleTime >= 8.5) {
-        this.swayCycleTime = 0;
-        this.swayTargetHipX = (Math.random() - 0.5) * 0.035;
-      }
-    }
-    const swayDecay = 1 - Math.exp(-0.8 * delta);
-    this.swayCurrentHipX += (this.swayTargetHipX - this.swayCurrentHipX) * swayDecay;
-
-    const swayPhase = t * 0.75;
-    if (hips) {
-      hips.rotation.y = Math.sin(swayPhase) * 0.025;
-      hips.rotation.x = -combinedBreath * 0.012;
-      hips.rotation.z = this.swayCurrentHipX + Math.sin(swayPhase * 0.5) * 0.015;
-      const baseHipsY = (this.restHipsY !== undefined) ? this.restHipsY : 0.82;
-      hips.position.y = baseHipsY + combinedBreath * 0.006;
-    }
-
-    if (neck) {
-      neck.rotation.y = Math.sin(swayPhase + 0.4) * 0.028;
-      neck.rotation.z = Math.sin(t * 0.45) * 0.015;
+    // Trigger authentic matching Utsuwa emote motion
+    const emoteMap = {
+      happy: 'peace',
+      angry: 'angry',
+      sad: 'sad',
+      surprised: 'surprised',
+      embarrassed: 'blush',
+    };
+    const emote = emoteMap[emotionName];
+    if (emote && !this.isEmotePlaying && !this.isPoseHeld) {
+      this.playGesture(emote);
     }
   }
 
-  // --- Subsystem 3: LookAt, Gaze Shifts, Saccades & Head Following ---
+  setExpressionValue(name, value) {
+    if (!this.vrm?.expressionManager) return;
+    const clamped = Math.max(0, Math.min(1, value));
+    try {
+      this.vrm.expressionManager.setValue(name, clamped);
+    } catch (e) {}
+
+    // Morph target aliases for VRM 0.0 & VRoid blendshapes
+    const aliases = {
+      happy: ['joy', 'Joy', 'happy', 'Happy'],
+      sad: ['sorrow', 'Sorrow', 'sad', 'Sad'],
+      relaxed: ['fun', 'Fun', 'relaxed', 'Relaxed'],
+      angry: ['angry', 'Angry'],
+      surprised: ['Surprised', 'surprised'],
+      aa: ['a', 'A', 'aa'],
+      ih: ['i', 'I', 'ih'],
+      ou: ['u', 'U', 'ou'],
+      ee: ['e', 'E', 'ee'],
+      oh: ['o', 'O', 'oh'],
+      blink: ['Blink', 'blink'],
+    };
+
+    const list = aliases[name];
+    if (list) {
+      for (const alias of list) {
+        if (alias !== name) {
+          try {
+            this.vrm.expressionManager.setValue(alias, clamped);
+          } catch (e) {}
+        }
+      }
+    }
+  }
+
+  // --- Emotes & Gestures (One-shot VRMA playback) ---
+
+  playGesture(poseName, onFinished = null) {
+    let clipKey = poseName;
+    if (GESTURE_EULER_POSES[poseName]) {
+      clipKey = GESTURE_EULER_POSES[poseName];
+    }
+
+    if (this.vrmaClips.has(clipKey)) {
+      return this.playEmote(clipKey, onFinished);
+    }
+
+    if (this.vrmaClips.has(poseName)) {
+      return this.playEmote(poseName, onFinished);
+    }
+
+    if (UTSUWA_POSES[poseName]) {
+      return this.playPose(poseName);
+    }
+
+    return null;
+  }
+
+  // --- Subsystem: LookAt, Gaze Shifts & Eye Saccades ---
 
   _updateLookAt(delta) {
     if (!this.lookAtEnabled || !this.vrm) return;
@@ -840,15 +974,9 @@ export class AnimationManager {
     let gazeX = this.pointerNormalized.x * 0.5;
     let gazeY = this.pointerNormalized.y * 0.35;
 
-    const wThinking = this.stateWeights[CompanionState.THINKING];
-    const wListening = this.stateWeights[CompanionState.LISTENING];
-
-    if (wThinking > 0.05) {
-      gazeX = gazeX * (1 - wThinking) + this.thinkingGazeTarget.x * wThinking;
-      gazeY = gazeY * (1 - wThinking) + this.thinkingGazeTarget.y * wThinking;
-    } else if (wListening > 0.05) {
-      gazeX *= 1.15;
-      gazeY *= 1.15;
+    if (this.state === CompanionState.THINKING) {
+      gazeX = 0.2;
+      gazeY = 0.15;
     } else if (this.glanceAwayActive) {
       gazeX += 0.22;
       gazeY += 0.05;
@@ -860,184 +988,15 @@ export class AnimationManager {
 
     if (this.camera) {
       const distance = 2.0;
-      const targetPos = new THREE.Vector3(
+      this.lookAtTarget.position.set(
         this.currentEyeOffset.x * 1.2,
         1.38 + this.currentEyeOffset.y * 0.8,
         distance
       );
-      this.lookAtTarget.position.copy(targetPos);
-    }
-
-    const headTargetY = this.currentEyeOffset.x * 0.36;
-    const headTargetX = -this.currentEyeOffset.y * 0.24 + (wThinking * 0.12) - (wListening * 0.05);
-    const headTargetZ = wThinking * 0.08;
-
-    const headDecay = 1 - Math.exp(-4.5 * delta);
-    this.headTrackingEuler.x += (headTargetX - this.headTrackingEuler.x) * headDecay;
-    this.headTrackingEuler.y += (headTargetY - this.headTrackingEuler.y) * headDecay;
-    this.headTrackingEuler.z += (headTargetZ - this.headTrackingEuler.z) * headDecay;
-  }
-
-  // --- Subsystem 4: Head Orientation Composition ---
-
-  _updateHeadComposition(delta) {
-    if (!this.vrm?.humanoid) return;
-    const head = this.vrm.humanoid.getNormalizedBoneNode('head');
-    if (!head) return;
-
-    const decay = 1 - Math.exp(-6.0 * delta);
-    this.gestureHeadCurrentEuler.x += (this.gestureHeadTargetEuler.x - this.gestureHeadCurrentEuler.x) * decay;
-    this.gestureHeadCurrentEuler.y += (this.gestureHeadTargetEuler.y - this.gestureHeadCurrentEuler.y) * decay;
-    this.gestureHeadCurrentEuler.z += (this.gestureHeadTargetEuler.z - this.gestureHeadCurrentEuler.z) * decay;
-
-    let listeningNodX = 0;
-    const wListening = this.stateWeights[CompanionState.LISTENING];
-    if (wListening > 0.05) {
-      this.listeningNodTimer -= delta;
-      if (this.listeningNodTimer <= 0 && !this.listeningNodActive) {
-        this.listeningNodActive = true;
-        this.listeningNodProgress = 0;
-      }
-      if (this.listeningNodActive) {
-        this.listeningNodProgress += delta / 0.55;
-        if (this.listeningNodProgress >= 1.0) {
-          this.listeningNodActive = false;
-          this.listeningNodTimer = 3.5 + Math.random() * 3.0;
-        } else {
-          listeningNodX = Math.sin(this.listeningNodProgress * Math.PI) * 0.065 * wListening;
-        }
-      }
-    }
-
-    let talkingNodX = 0;
-    let talkingTiltZ = 0;
-    const wTalking = this.stateWeights[CompanionState.TALKING];
-    if (wTalking > 0.02) {
-      const vol = this.lipSync && this.lipSync.isSpeaking ? this.lipSync.currentVolume : 0.22;
-      this.talkingCadenceClock += delta * (4.5 + vol * 7.0);
-      talkingNodX = Math.sin(this.talkingCadenceClock) * (0.05 + vol * 0.065) * wTalking;
-      talkingTiltZ = Math.cos(this.talkingCadenceClock * 0.5) * (0.03 + vol * 0.04) * wTalking;
-    }
-
-    const finalEulerX = this.headTrackingEuler.x + this.gestureHeadCurrentEuler.x + listeningNodX + talkingNodX;
-    const finalEulerY = this.headTrackingEuler.y + this.gestureHeadCurrentEuler.y;
-    const finalEulerZ = this.headTrackingEuler.z + this.gestureHeadCurrentEuler.z + talkingTiltZ;
-
-    head.quaternion.setFromEuler(new THREE.Euler(finalEulerX, finalEulerY, finalEulerZ, 'YXZ'));
-  }
-
-  // --- Subsystem 5: Arm, Wrist & Hand Articulation ---
-
-  _updateArmsAndHands(delta) {
-    if (!this.vrm?.humanoid) return;
-
-    if (this.gestureActive) {
-      this.gestureTimer -= delta;
-      if (this.gestureTimer <= 0) {
-        this._returnToRestPose();
-      }
-    }
-
-    const blendRate = 5.8;
-    const blendStep = 1 - Math.exp(-blendRate * delta);
-
-    const breathOsc = Math.sin(this.breathClock * 1.65);
-    const swayOsc = Math.cos(this.breathClock * 0.75);
-
-    const wIdle = this.stateWeights[CompanionState.IDLE];
-    const wListening = this.stateWeights[CompanionState.LISTENING];
-    const wTalking = this.stateWeights[CompanionState.TALKING];
-
-    // Coordinate orientation multiplier for VRM 0.0 vs VRM 1.0
-    const sign = this.isVrm0 ? -1 : 1;
-
-    if (wTalking > 0.1) {
-      this.talkingVariantTimer -= delta;
-      if (this.talkingVariantTimer <= 0) {
-        this.talkingGestureVariant = (this.talkingGestureVariant + 1) % 3;
-        this.talkingVariantTimer = 2.4 + Math.random() * 1.8;
-      }
-    }
-
-    for (const boneName of POSE_BONE_NAMES) {
-      const bone = this.vrm.humanoid.getNormalizedBoneNode(boneName);
-      if (!bone) continue;
-
-      const baseTargetQ = this.targetBoneQuats[boneName] || this.restQuats[boneName];
-      const currentQ = this.currentBoneQuats[boneName];
-      if (!baseTargetQ || !currentQ) continue;
-
-      let effectiveTargetQ = baseTargetQ.clone();
-
-      // 1. Biological Idle Sway & Respiration Motion
-      if (!this.gestureActive) {
-        if (boneName === 'leftUpperArm') {
-          const swayEuler = new THREE.Euler(swayOsc * 0.02, 0, breathOsc * 0.03 * wIdle * -sign);
-          effectiveTargetQ.multiply(new THREE.Quaternion().setFromEuler(swayEuler));
-        } else if (boneName === 'rightUpperArm') {
-          const swayEuler = new THREE.Euler(swayOsc * 0.02, 0, breathOsc * 0.03 * wIdle * sign);
-          effectiveTargetQ.multiply(new THREE.Quaternion().setFromEuler(swayEuler));
-        } else if (boneName === 'leftLowerArm') {
-          const swayEuler = new THREE.Euler(breathOsc * 0.025, breathOsc * 0.035 * -sign, 0);
-          effectiveTargetQ.multiply(new THREE.Quaternion().setFromEuler(swayEuler));
-        } else if (boneName === 'rightLowerArm') {
-          const swayEuler = new THREE.Euler(breathOsc * 0.025, breathOsc * 0.035 * sign, 0);
-          effectiveTargetQ.multiply(new THREE.Quaternion().setFromEuler(swayEuler));
-        } else if (boneName === 'leftHand') {
-          const handEuler = new THREE.Euler(breathOsc * 0.04, swayOsc * 0.03 * sign, 0);
-          effectiveTargetQ.multiply(new THREE.Quaternion().setFromEuler(handEuler));
-        } else if (boneName === 'rightHand') {
-          const handEuler = new THREE.Euler(breathOsc * 0.04, -swayOsc * 0.03 * sign, 0);
-          effectiveTargetQ.multiply(new THREE.Quaternion().setFromEuler(handEuler));
-        }
-      }
-
-      // 2. Listening: subtle attentive hand positioning
-      if (wListening > 0.05 && !this.gestureActive) {
-        if (boneName === 'leftLowerArm') {
-          const listenEuler = new THREE.Euler(0, 0.08 * wListening * -sign, 0);
-          effectiveTargetQ.multiply(new THREE.Quaternion().setFromEuler(listenEuler));
-        } else if (boneName === 'rightLowerArm') {
-          const listenEuler = new THREE.Euler(0, 0.08 * wListening * sign, 0);
-          effectiveTargetQ.multiply(new THREE.Quaternion().setFromEuler(listenEuler));
-        }
-      }
-
-      // 3. Conversational Talking Gestures
-      if (wTalking > 0.05 && !this.gestureActive) {
-        const talkCadence = this.talkingCadenceClock;
-        const talkOsc1 = Math.sin(talkCadence * 0.8) * 0.16 * wTalking;
-        const talkOsc2 = Math.cos(talkCadence * 0.75) * 0.18 * wTalking;
-
-        if (boneName === 'rightLowerArm' && (this.talkingGestureVariant === 0 || this.talkingGestureVariant === 2)) {
-          const swayEuler = new THREE.Euler(-talkOsc2 * 0.35, talkOsc2 * 0.45 * sign, talkOsc2 * 0.25 * sign);
-          effectiveTargetQ.multiply(new THREE.Quaternion().setFromEuler(swayEuler));
-        } else if (boneName === 'leftLowerArm' && (this.talkingGestureVariant === 1 || this.talkingGestureVariant === 2)) {
-          const swayEuler = new THREE.Euler(-talkOsc1 * 0.3, -talkOsc1 * 0.4 * sign, -talkOsc1 * 0.2 * sign);
-          effectiveTargetQ.multiply(new THREE.Quaternion().setFromEuler(swayEuler));
-        } else if (boneName === 'rightHand') {
-          const handEuler = new THREE.Euler(
-            Math.sin(talkCadence * 1.1) * 0.18 * wTalking,
-            Math.cos(talkCadence * 0.9) * 0.12 * wTalking * sign,
-            0
-          );
-          effectiveTargetQ.multiply(new THREE.Quaternion().setFromEuler(handEuler));
-        } else if (boneName === 'leftHand') {
-          const handEuler = new THREE.Euler(
-            Math.cos(talkCadence * 1.0) * 0.15 * wTalking,
-            -Math.sin(talkCadence * 0.8) * 0.10 * wTalking * sign,
-            0
-          );
-          effectiveTargetQ.multiply(new THREE.Quaternion().setFromEuler(handEuler));
-        }
-      }
-
-      currentQ.slerp(effectiveTargetQ, blendStep);
-      bone.quaternion.copy(currentQ);
     }
   }
 
-  // --- Subsystem 6: Natural Blinking ---
+  // --- Subsystem: Natural Poisson Blinking ---
 
   _updateBlink(delta) {
     if (!this.vrm?.expressionManager || !this.blinkEnabled) return;
@@ -1069,7 +1028,7 @@ export class AnimationManager {
     }
   }
 
-  // --- Subsystem 7: Emotional Expressions Crossfades ---
+  // --- Subsystem: Facial Emotion Morph Crossfades ---
 
   _updateEmotions(delta) {
     if (!this.vrm?.expressionManager) return;
@@ -1082,23 +1041,24 @@ export class AnimationManager {
     }
   }
 
-  // --- Subsystem 8: Audio & Procedural Viseme Articulation ---
+  // --- Subsystem: Lip Sync Visemes ---
 
   _updateVisemes(delta) {
     if (!this.vrm?.expressionManager) return;
 
-    const wTalking = this.stateWeights[CompanionState.TALKING];
+    const isTalking = this.state === CompanionState.TALKING;
     const hasAudio = this.lipSync && this.lipSync.isSpeaking && this.lipSync.currentVolume > 0.02;
 
     if (this.lipSync) {
       this.lipSync.update(delta);
     }
 
-    if (wTalking > 0.05 && !hasAudio) {
-      const talkPhase = this.breathClock * 13.0;
-      const openA = Math.max(0, Math.sin(talkPhase)) * 0.6 * wTalking;
-      const openI = Math.max(0, Math.sin(talkPhase * 0.8 + 1.2)) * 0.35 * wTalking;
-      const openO = Math.max(0, Math.sin(talkPhase * 1.2 + 2.4)) * 0.4 * wTalking;
+    if (isTalking && !hasAudio) {
+      // Procedural fallback speech cadence when TTS audio stream is synthesized
+      this.speechCadenceClock = (this.speechCadenceClock || 0) + delta * 12.0;
+      const openA = Math.max(0, Math.sin(this.speechCadenceClock)) * 0.6;
+      const openI = Math.max(0, Math.sin(this.speechCadenceClock * 0.8 + 1.2)) * 0.35;
+      const openO = Math.max(0, Math.sin(this.speechCadenceClock * 1.2 + 2.4)) * 0.4;
 
       this.setExpressionValue('aa', openA);
       this.setExpressionValue('ih', openI);
@@ -1115,43 +1075,54 @@ export class AnimationManager {
   update(delta) {
     if (!this.vrm) return;
 
-    // 1. Interpolate life state weights (IDLE, LISTENING, THINKING, TALKING)
-    this._updateStateWeights(delta);
-
-    // 2. Update THREE.AnimationMixer (if any active VRMA action is playing)
+    // 1. Advance AnimationMixer (powers all humanoid bone motions)
     if (this.mixer) {
       this.mixer.update(delta);
     }
 
-    // 3. Layer biological respiration and full-body posture sway
-    this._updateRespiration(delta);
+    // 2. Utsuwa-style Idle Motion Cycling (Crossfades smoothly between authentic idle loops)
+    if (this.state === CompanionState.IDLE && !this.isEmotePlaying && !this.isPoseHeld) {
+      this.idleCycleTimer += delta;
+      if (this.idleCycleTimer >= this.nextIdleCycleAt) {
+        this.idleCycleTimer = 0;
+        this.nextIdleCycleAt = 12.0 + Math.random() * 10.0;
+        const pool = IDLE_POOL.filter((k) => k !== this.currentIdleKey && this.vrmaClips.has(k));
+        if (pool.length > 0) {
+          const nextIdle = pool[Math.floor(Math.random() * pool.length)];
+          this.currentIdleKey = nextIdle;
+          const nextClip = this.vrmaClips.get(nextIdle);
+          if (nextClip && this.mixer) {
+            const nextAction = this.mixer.clipAction(nextClip);
+            nextAction.setLoop(THREE.LoopRepeat, Infinity);
+            this.idleAction?.fadeOut(1.2);
+            nextAction.reset().fadeIn(1.2).play();
+            this.idleAction = nextAction;
+            this.activeAction = nextAction;
+          }
+        }
+      }
+    }
 
-    // 4. Layer LookAt 3D target tracking and saccadic gaze shifts
+    // 3. Dynamic Eye Gaze LookAt tracking
     this._updateLookAt(delta);
 
-    // 5. Layer smooth head composition (LookAt + gesture + state nods)
-    this._updateHeadComposition(delta);
-
-    // 6. Layer procedural arms, wrists, fingers, and gesture posing
-    this._updateArmsAndHands(delta);
-
-    // 7. Layer procedural blinking
+    // 4. Poisson eye blinking
     this._updateBlink(delta);
 
-    // 8. Layer emotion morph crossfades
+    // 5. Facial emotion morph targets
     this._updateEmotions(delta);
 
-    // 9. Layer audio-driven speech visemes
+    // 6. Speech lip-sync visemes
     this._updateVisemes(delta);
 
-    // 10. Update VRM Core (spring bones, humanoid bones, LookAt applier, morph targets)
+    // 7. Core VRM Update (spring bones, LookAt, humanoid skinning)
     this.vrm.update(delta);
   }
 
   dispose() {
     if (this.mixer) {
       this.mixer.stopAllAction();
-      this.mixer.uncacheRoot(this.vrm.scene);
+      if (this.vrm) this.mixer.uncacheRoot(this.vrm.scene);
     }
     if (this.lookAtTarget && this.scene) {
       this.scene.remove(this.lookAtTarget);

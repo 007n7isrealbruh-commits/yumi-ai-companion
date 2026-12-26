@@ -181,23 +181,31 @@ Two files, two different jobs:
   files, so nothing extra to download, but the exact angles are starting
   points you'll likely want to tune per-model.
 
-## PC control setup (optional, off by default)
+## Desktop controls and gaming companion
 
-`backend/pc_actions.py`'s `ACTIONS` dict is empty by default — nothing is
-enabled until you add entries yourself. Each entry is a name, plus either
-a `command` (an argument list — never a raw shell string, so there's no
-shell-injection surface) or a `url` to open. A few commented-out examples
-are in the file. She can only ever trigger a name that's actually in this
-dict; there is no path from her output to running an arbitrary command.
+The "+" menu includes buttons to launch Calculator, Notepad, and File
+Explorer on Windows. The backend accepts only names in
+`backend/pc_actions.py`'s fixed allowlist; it never runs model-generated
+shell commands or accepts arbitrary keyboard/mouse input. These controls
+are initiated only by clicking their buttons; model output cannot launch
+desktop apps. The action endpoint also requires the local frontend origin.
+
+Turn on **Gaming Companion** in the "+" menu to get concise game-aware
+reactions and hints when asked. Then use **Screen Share** and choose the
+game window in the browser's permission picker. Gaming mode does not start
+screen capture by itself.
 
 ## Vision usage notes
 
 Screen-share and webcam both go through `getDisplayMedia()`/
 `getUserMedia()` — the browser will prompt for permission each time.
-Frames are sent every 4 seconds (`FRAME_INTERVAL_MS` in `app.js`) at up
-to 640px on the long edge, and the backend only ever holds the single
-most recent frame in memory (never written to disk, never kept after the
-next reply uses it) — see `_latest_frame` in `server.py`.
+The webcam prefers the front-facing camera. Frames are sampled every 4
+seconds (`FRAME_INTERVAL_MS` in `app.js`) at up to 640px on the long edge.
+Only the most recent frame is held in memory for the next reply; frames
+are not written to disk and are cleared after that reply or when capture
+stops. When the configured model supports vision, the frame is sent to
+that provider as context for the reply. Turn either toggle off to stop
+capture and release the device.
 
 ## What was new in the previous round (still all present)
 
